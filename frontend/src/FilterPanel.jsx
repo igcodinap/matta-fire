@@ -1,6 +1,8 @@
 import React, { useState } from 'react'
+import { validateFRPRange } from './fireUtils'
 
 function FilterPanel({ filters, setFilters, regions, sources, isMobile, isOpen, onClose }) {
+  const filterError = validateFRPRange(filters)
   const [collapsed, setCollapsed] = useState(false)
 
   const handleChange = (key, value) => {
@@ -73,7 +75,7 @@ function FilterPanel({ filters, setFilters, regions, sources, isMobile, isOpen, 
             </select>
           </div>
 
-          {/* Confidence — low-confidence detections are filtered server-side */}
+          {/* Satellite confidence bands */}
           <div className="filter-group">
             <label>Confianza</label>
             <select
@@ -83,6 +85,7 @@ function FilterPanel({ filters, setFilters, regions, sources, isMobile, isOpen, 
               <option value="all">Todas</option>
               <option value="high">Alta</option>
               <option value="nominal">Nominal</option>
+              <option value="low">Baja</option>
             </select>
           </div>
 
@@ -153,6 +156,7 @@ function FilterPanel({ filters, setFilters, regions, sources, isMobile, isOpen, 
             />
           </div>
 
+          {filterError && <p role="alert" className="geolocation-error">{filterError}</p>}
           {hasActiveFilters && (
             <button className="reset-btn" onClick={resetFilters}>
               Limpiar filtros

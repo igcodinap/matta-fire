@@ -41,10 +41,15 @@ type FWIData struct {
 	SpreadPotential string `json:"spread_potential"` // Description
 
 	// Metadata
-	Location  string    `json:"location"`
-	Latitude  float64   `json:"latitude"`
-	Longitude float64   `json:"longitude"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Location       string    `json:"location"`
+	Latitude       float64   `json:"latitude"`
+	Longitude      float64   `json:"longitude"`
+	UpdatedAt      time.Time `json:"updated_at"`
+	ValidAt        time.Time `json:"valid_at"`
+	HistoryDays    int       `json:"history_days"`
+	Initialization string    `json:"initialization"`
+	Method         string    `json:"method"`
+	Stale          bool      `json:"stale"`
 }
 
 const (
@@ -58,6 +63,7 @@ type FWICache struct {
 	mu        sync.RWMutex
 	data      map[string]*FWIData
 	updatedAt time.Time
+	partial   bool
 }
 
 var (
@@ -69,7 +75,11 @@ var (
 func (c *FWICache) GetFresh() (map[string]*FWIData, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	if len(c.data) == 0 || time.Since(c.updatedAt) > fwiCacheTTL {
+	ttl := fwiCacheTTL
+	if c.partial {
+		ttl = time.Minute
+	}
+	if len(c.data) == 0 || time.Since(c.updatedAt) > ttl {
 		return nil, false
 	}
 	return copyFWIMap(c.data), true
@@ -89,6 +99,12 @@ func (c *FWICache) Set(data map[string]*FWIData) {
 	defer c.mu.Unlock()
 	c.data = copyFWIMap(data)
 	c.updatedAt = time.Now()
+	c.partial = len(data) < len(ChileanMonitoringPoints)
+	for _, value := range data {
+		if value.Stale {
+			c.partial = true
+		}
+	}
 }
 
 func copyFWIMap(data map[string]*FWIData) map[string]*FWIData {
@@ -107,135 +123,17 @@ func copyFWIMap(data map[string]*FWIData) map[string]*FWIData {
 // Wind Grid Cache - Wind data for fire locations
 // =============================================================================
 
-type WindPoint struct {
-	Lat       float64 `json:"lat"`
-	Lon       float64 `json:"lon"`
-	Speed     float64 `json:"speed"`     // km/h
-	Direction float64 `json:"direction"` // degrees
-}
-
-type WindGridCache struct {
-	mu          sync.RWMutex
-	points      []WindPoint
-	lastUpdated time.Time
-}
-
-var windGrid = &WindGridCache{
-	points: []WindPoint{},
-}
-
-// GetWindForLocation returns interpolated wind for a specific lat/lon
-func (w *WindGridCache) GetWindForLocation(lat, lon float64) (speed, direction float64) {
-	w.mu.RLock()
-	defer w.mu.RUnlock()
-
-	if len(w.points) == 0 {
-		return 0, 0
-	}
-
-	// Find nearest grid point
-	minDist := math.MaxFloat64
-	for _, p := range w.points {
-		dist := math.Sqrt(math.Pow(p.Lat-lat, 2) + math.Pow(p.Lon-lon, 2))
-		if dist < minDist {
-			minDist = dist
-			speed = p.Speed
-			direction = p.Direction
-		}
-	}
-
-	return speed, direction
-}
-
-// FetchWindGrid fetches wind data for all Chilean monitoring points
-func FetchWindGrid() error {
-	// Create a timeout context for the entire operation
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	var points []WindPoint
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-
-	client := &http.Client{Timeout: 10 * time.Second}
-
-	for _, point := range ChileanMonitoringPoints {
-		wg.Add(1)
-		go func(lat, lon float64) {
-			defer wg.Done()
-
-			url := fmt.Sprintf(
-				"https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current=wind_speed_10m,wind_direction_10m&timezone=America/Santiago",
-				lat, lon,
-			)
-
-			req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
-			if err != nil {
-				log.Printf("Wind fetch request error for (%.2f, %.2f): %v", lat, lon, err)
-				return
-			}
-
-			resp, err := client.Do(req)
-			if err != nil {
-				log.Printf("Wind fetch error for (%.2f, %.2f): %v", lat, lon, err)
-				return
-			}
-			defer resp.Body.Close()
-
-			if resp.StatusCode != http.StatusOK {
-				log.Printf("Wind fetch bad status for (%.2f, %.2f): %d", lat, lon, resp.StatusCode)
-				return
-			}
-
-			var data struct {
-				Current struct {
-					WindSpeed     float64 `json:"wind_speed_10m"`
-					WindDirection float64 `json:"wind_direction_10m"`
-				} `json:"current"`
-			}
-
-			if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
-				log.Printf("Wind decode error for (%.2f, %.2f): %v", lat, lon, err)
-				return
-			}
-
-			mu.Lock()
-			points = append(points, WindPoint{
-				Lat:       lat,
-				Lon:       lon,
-				Speed:     data.Current.WindSpeed,
-				Direction: data.Current.WindDirection,
-			})
-			mu.Unlock()
-		}(point.Lat, point.Lon)
-	}
-
-	wg.Wait()
-
-	windGrid.mu.Lock()
-	windGrid.points = points
-	windGrid.lastUpdated = time.Now()
-	windGrid.mu.Unlock()
-
-	return nil
-}
-
-// IsWindGridStale returns true if wind data needs refresh (older than 10 minutes)
-func (w *WindGridCache) IsStale() bool {
-	w.mu.RLock()
-	defer w.mu.RUnlock()
-	return time.Since(w.lastUpdated) > 10*time.Minute
-}
-
 // =============================================================================
 // FWI Calculation Functions
 // =============================================================================
 
+// Moisture conversion uses the CFFDRS reference coefficient 250*59.5/101
+// consistently in FFMC and ISI, avoiding drift from rounding it to 147.2.
 // CalculateFFMC calculates the Fine Fuel Moisture Code
 // FFMC represents moisture content of litter and fine fuels
 func CalculateFFMC(temp, rh, wind, rain, prevFFMC float64) float64 {
 	// Convert previous FFMC to moisture content
-	mo := 147.2 * (101.0 - prevFFMC) / (59.5 + prevFFMC)
+	mo := (250.0 * 59.5 / 101.0) * (101.0 - prevFFMC) / (59.5 + prevFFMC)
 
 	// Rain effect
 	if rain > 0.5 {
@@ -280,7 +178,7 @@ func CalculateFFMC(temp, rh, wind, rain, prevFFMC float64) float64 {
 	}
 
 	// Convert moisture content back to FFMC
-	ffmc := 59.5 * (250.0 - m) / (147.2 + m)
+	ffmc := 59.5 * (250.0 - m) / ((250.0 * 59.5 / 101.0) + m)
 	if ffmc > 101.0 {
 		ffmc = 101.0
 	}
@@ -294,19 +192,32 @@ func CalculateFFMC(temp, rh, wind, rain, prevFFMC float64) float64 {
 // CalculateDMC calculates the Duff Moisture Code
 // DMC represents moisture content of loosely compacted organic layers
 func CalculateDMC(temp, rh, rain, prevDMC float64, month int) float64 {
-	// Day length adjustment factors
-	dayLengthFactors := []float64{6.5, 7.5, 9.0, 12.8, 13.9, 13.9, 12.4, 10.9, 9.4, 8.0, 7.0, 6.0}
+	return calculateDMCAtLatitude(temp, rh, rain, prevDMC, month, -40)
+}
 
-	// Adjust for southern hemisphere
-	adjustedMonth := (month + 6) % 12
-	Le := dayLengthFactors[adjustedMonth]
+func calculateDMCAtLatitude(temp, rh, rain, prevDMC float64, month int, latitude float64) float64 {
+	if month < 1 || month > 12 {
+		return math.NaN()
+	}
+	factors := []float64{6.5, 7.5, 9, 12.8, 13.9, 13.9, 12.4, 10.9, 9.4, 8, 7, 6}
+	switch {
+	case latitude <= -30:
+		factors = []float64{11.5, 10.5, 9.2, 7.9, 6.8, 6.2, 6.5, 7.4, 8.7, 10, 11.2, 11.8}
+	case latitude <= -10:
+		factors = []float64{10.1, 9.6, 9.1, 8.5, 8.1, 7.8, 7.9, 8.3, 8.9, 9.4, 9.9, 10.2}
+	case latitude < 10:
+		factors = []float64{9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9}
+	case latitude < 30:
+		factors = []float64{7.9, 8.4, 8.9, 9.5, 9.9, 10.2, 10.1, 9.7, 9.1, 8.6, 8.1, 7.8}
+	}
+	Le := factors[month-1]
 
 	po := prevDMC
 
 	// Rain effect
 	if rain > 1.5 {
 		re := 0.92*rain - 1.27
-		mo := 20.0 + math.Exp(5.6348-po/43.43)
+		mo := 20.0 + 280.0/math.Exp(0.023*po)
 		var b float64
 		if po <= 33.0 {
 			b = 100.0 / (0.5 + 0.3*po)
@@ -316,7 +227,7 @@ func CalculateDMC(temp, rh, rain, prevDMC float64, month int) float64 {
 			b = 6.2*math.Log(po) - 17.2
 		}
 		mr := mo + 1000.0*re/(48.77+b*re)
-		pr := 244.72 - 43.43*math.Log(mr-20.0)
+		pr := 43.43 * (5.6348 - math.Log(mr-20.0))
 		if pr < 0.0 {
 			pr = 0.0
 		}
@@ -336,11 +247,20 @@ func CalculateDMC(temp, rh, rain, prevDMC float64, month int) float64 {
 // CalculateDC calculates the Drought Code
 // DC represents moisture content of deep compact organic layers
 func CalculateDC(temp, rain, prevDC float64, month int) float64 {
-	// Day length factors for DC
-	Lf := []float64{-1.6, -1.6, -1.6, 0.9, 3.8, 5.8, 6.4, 5.0, 2.4, 0.4, -1.6, -1.6}
+	return calculateDCAtLatitude(temp, rain, prevDC, month, -40)
+}
 
-	// Adjust for southern hemisphere
-	adjustedMonth := (month + 6) % 12
+func calculateDCAtLatitude(temp, rain, prevDC float64, month int, latitude float64) float64 {
+	if month < 1 || month > 12 {
+		return math.NaN()
+	}
+	factors := []float64{-1.6, -1.6, -1.6, 0.9, 3.8, 5.8, 6.4, 5, 2.4, 0.4, -1.6, -1.6}
+	if latitude <= -10 {
+		factors = []float64{6.4, 5, 2.4, 0.4, -1.6, -1.6, -1.6, -1.6, -1.6, 0.9, 3.8, 5.8}
+	}
+	if latitude > -10 && latitude < 10 {
+		factors = []float64{1.4, 1.4, 1.4, 1.4, 1.4, 1.4, 1.4, 1.4, 1.4, 1.4, 1.4, 1.4}
+	}
 
 	Do := prevDC
 
@@ -356,23 +276,14 @@ func CalculateDC(temp, rain, prevDC float64, month int) float64 {
 		Do = Dr
 	}
 
-	// Temperature effect
-	if temp > -2.8 {
-		V := 0.36*(temp+2.8) + Lf[adjustedMonth]
-		if V < 0.0 {
-			V = 0.0
-		}
-		dc := Do + 0.5*V
-		return dc
-	}
-
-	return Do
+	temp = math.Max(temp, -2.8)
+	return Do + 0.5*math.Max(0, 0.36*(temp+2.8)+factors[month-1])
 }
 
 // CalculateISI calculates the Initial Spread Index
 // ISI is a numeric rating of the expected rate of fire spread
 func CalculateISI(ffmc, wind float64) float64 {
-	m := 147.2 * (101.0 - ffmc) / (59.5 + ffmc)
+	m := (250.0 * 59.5 / 101.0) * (101.0 - ffmc) / (59.5 + ffmc)
 	fW := math.Exp(0.05039 * wind)
 	fF := 91.9 * math.Exp(-0.1386*m) * (1.0 + math.Pow(m, 5.31)/(4.93*1e7))
 	isi := 0.208 * fW * fF
@@ -382,6 +293,9 @@ func CalculateISI(ffmc, wind float64) float64 {
 // CalculateBUI calculates the Buildup Index
 // BUI is a numeric rating of the total amount of fuel available for combustion
 func CalculateBUI(dmc, dc float64) float64 {
+	if dmc == 0 && dc == 0 {
+		return 0
+	}
 	var bui float64
 	if dmc <= 0.4*dc {
 		bui = 0.8 * dmc * dc / (dmc + 0.4*dc)
@@ -420,101 +334,21 @@ func CalculateFWI(isi, bui float64) float64 {
 func GetDangerClass(fwi float64) (string, string, string) {
 	switch {
 	case fwi < 5:
-		return "Bajo", "#22c55e", "Propagacion minima esperada"
+		return "Bajo", "#22c55e", "Índice meteorológico bajo"
 	case fwi < 12:
-		return "Moderado", "#eab308", "Propagacion lenta a moderada"
+		return "Moderado", "#eab308", "Índice meteorológico moderado"
 	case fwi < 21:
-		return "Alto", "#f97316", "Propagacion moderada a rapida"
+		return "Alto", "#f97316", "Índice meteorológico alto"
 	case fwi < 38:
-		return "Muy Alto", "#ef4444", "Propagacion rapida, comportamiento agresivo"
+		return "Muy Alto", "#ef4444", "Índice meteorológico muy alto"
 	default:
-		return "Extremo", "#dc2626", "Propagacion explosiva, fuera de control"
+		return "Extremo", "#dc2626", "Índice meteorológico extremo"
 	}
 }
 
 // =============================================================================
 // Weather Data Fetching
 // =============================================================================
-
-type OpenMeteoResponse struct {
-	Current struct {
-		Time          string  `json:"time"`
-		Temperature   float64 `json:"temperature_2m"`
-		Humidity      float64 `json:"relative_humidity_2m"`
-		WindSpeed     float64 `json:"wind_speed_10m"`
-		Precipitation float64 `json:"precipitation"`
-		WindDirection float64 `json:"wind_direction_10m"`
-	} `json:"current"`
-	Daily struct {
-		PrecipitationSum []float64 `json:"precipitation_sum"`
-	} `json:"daily"`
-}
-
-// FetchWeatherAndCalculateFWI fetches weather data and calculates FWI
-func FetchWeatherAndCalculateFWI(lat, lon float64) (*FWIData, error) {
-	url := fmt.Sprintf(
-		"https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,relative_humidity_2m,wind_speed_10m,precipitation,wind_direction_10m&daily=precipitation_sum&timezone=America/Santiago&past_days=1",
-		lat, lon,
-	)
-
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Get(url)
-	if err != nil {
-		return nil, fmt.Errorf("failed to fetch weather: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("weather API returned status %d", resp.StatusCode)
-	}
-
-	var weather OpenMeteoResponse
-	if err := json.NewDecoder(resp.Body).Decode(&weather); err != nil {
-		return nil, fmt.Errorf("failed to decode weather: %w", err)
-	}
-
-	if weather.Current.Time == "" {
-		return nil, fmt.Errorf("weather API response missing current conditions")
-	}
-
-	// Get 24h precipitation (yesterday's total)
-	precip24h := 0.0
-	if len(weather.Daily.PrecipitationSum) > 0 {
-		precip24h = weather.Daily.PrecipitationSum[0]
-	}
-
-	// Get current month for DMC/DC calculations
-	month := time.Now().Month()
-
-	// Calculate FWI components
-	ffmc := CalculateFFMC(weather.Current.Temperature, weather.Current.Humidity, weather.Current.WindSpeed, precip24h, defaultFFMC)
-	dmc := CalculateDMC(weather.Current.Temperature, weather.Current.Humidity, precip24h, defaultDMC, int(month))
-	dc := CalculateDC(weather.Current.Temperature, precip24h, defaultDC, int(month))
-	isi := CalculateISI(ffmc, weather.Current.WindSpeed)
-	bui := CalculateBUI(dmc, dc)
-	fwi := CalculateFWI(isi, bui)
-
-	dangerClass, dangerColor, spreadPotential := GetDangerClass(fwi)
-
-	return &FWIData{
-		Temperature:     weather.Current.Temperature,
-		Humidity:        weather.Current.Humidity,
-		WindSpeed:       weather.Current.WindSpeed,
-		Precipitation:   precip24h,
-		FFMC:            math.Round(ffmc*10) / 10,
-		DMC:             math.Round(dmc*10) / 10,
-		DC:              math.Round(dc*10) / 10,
-		ISI:             math.Round(isi*10) / 10,
-		BUI:             math.Round(bui*10) / 10,
-		FWI:             math.Round(fwi*10) / 10,
-		DangerClass:     dangerClass,
-		DangerColor:     dangerColor,
-		SpreadPotential: spreadPotential,
-		Latitude:        lat,
-		Longitude:       lon,
-		UpdatedAt:       time.Now(),
-	}, nil
-}
 
 // =============================================================================
 // FWI for Multiple Chilean Locations
@@ -556,37 +390,35 @@ func FetchAllFWI() (map[string]*FWIData, error) {
 		return cached, nil
 	}
 
-	stale, hasStale := fwiCache.GetAny()
+	stale, _ := fwiCache.GetAny()
 	results, err := fetchAllFWIUncached()
-	if err != nil {
-		if hasStale {
-			log.Printf("Serving stale FWI data after refresh failure: %v", err)
-			return stale, nil
-		}
+	merged := copyFWIMap(stale)
+	for _, previous := range merged {
+		previous.Stale = true
+	}
+	for location, value := range results {
+		value.Stale = false
+		merged[location] = value
+	}
+	if len(merged) == 0 {
 		return nil, err
 	}
-	if hasStale && len(results) < len(ChileanMonitoringPoints) {
-		merged := copyFWIMap(stale)
-		for location, data := range results {
-			merged[location] = data
-		}
-		log.Printf("Serving partial FWI refresh for %d/%d locations while preserving stale entries", len(results), len(ChileanMonitoringPoints))
-		return merged, nil
-	}
-
-	fwiCache.Set(results)
-	return copyFWIMap(results), nil
+	fwiCache.Set(merged)
+	return copyFWIMap(merged), nil
 }
 
 func fetchAllFWIUncached() (map[string]*FWIData, error) {
 	results := make(map[string]*FWIData)
 	var mu sync.Mutex
 	var wg sync.WaitGroup
+	slots := make(chan struct{}, 4)
 
 	for _, point := range ChileanMonitoringPoints {
 		wg.Add(1)
 		go func(name string, lat, lon float64) {
 			defer wg.Done()
+			slots <- struct{}{}
+			defer func() { <-slots }()
 			fwi, err := fetchWeatherAndCalculateFWIFunc(lat, lon)
 			if err != nil {
 				log.Printf("FWI fetch error for %s: %v", name, err)
@@ -612,7 +444,6 @@ func fetchAllFWIUncached() (map[string]*FWIData, error) {
 
 func getFWIHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 
 	// Check for specific location
 	lat := r.URL.Query().Get("lat")
@@ -635,9 +466,9 @@ func getFWIHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		fwi, err := FetchWeatherAndCalculateFWI(latF, lonF)
+		fwi, err := fetchWeatherFWI(r.Context(), latF, lonF, time.Now())
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
 		json.NewEncoder(w).Encode(fwi)
@@ -645,11 +476,45 @@ func getFWIHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Return all Chilean monitoring points
-	results, err := FetchAllFWI()
+	results, err := requestAllFWI(r.Context())
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
 
 	json.NewEncoder(w).Encode(results)
+}
+
+var fwiRequestMu sync.Mutex
+var fwiInFlight chan struct{}
+
+// Browser disconnects cancel waiting without starting duplicate provider refreshes.
+func requestAllFWI(ctx context.Context) (map[string]*FWIData, error) {
+	if data, ok := fwiCache.GetFresh(); ok {
+		return data, nil
+	}
+	fwiRequestMu.Lock()
+	if fwiInFlight == nil {
+		fwiInFlight = make(chan struct{})
+		go func() {
+			FetchAllFWI()
+			fwiRequestMu.Lock()
+			close(fwiInFlight)
+			fwiInFlight = nil
+			fwiRequestMu.Unlock()
+		}()
+	}
+	done := fwiInFlight
+	fwiRequestMu.Unlock()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(55 * time.Second):
+		return nil, fmt.Errorf("weather refresh still in progress; retry shortly")
+	case <-done:
+		if data, ok := fwiCache.GetAny(); ok {
+			return data, nil
+		}
+		return nil, fmt.Errorf("no complete weather history available")
+	}
 }

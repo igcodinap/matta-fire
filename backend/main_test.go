@@ -90,12 +90,13 @@ func TestParseFIRMSTime(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			before := time.Now().UTC().Add(-time.Second)
 			unix, observedAt := parseFIRMSTime(tt.acqDate, tt.acqTime)
-			after := time.Now().UTC().Add(time.Second)
 
-			if observedAt.IsZero() {
-				t.Fatal("expected non-zero ObservedAt time")
+			if !tt.wantExact {
+				if !observedAt.IsZero() || unix != 0 {
+					t.Fatal("invalid observation must not acquire a fabricated current time")
+				}
+				return
 			}
 			if unix != observedAt.Unix() {
 				t.Fatalf("Unix timestamp (%d) should match ObservedAt.Unix() (%d)", unix, observedAt.Unix())
@@ -109,9 +110,7 @@ func TestParseFIRMSTime(t *testing.T) {
 				}
 				return
 			}
-			if observedAt.Before(before) || observedAt.After(after) {
-				t.Fatalf("invalid input fallback = %s, want current UTC time between %s and %s", observedAt, before, after)
-			}
+
 		})
 	}
 }
@@ -236,7 +235,7 @@ func TestFilterFeaturesByRegionAndFRP(t *testing.T) {
 }
 
 func TestExportMatchesFiresFilters(t *testing.T) {
-	now := time.Date(2026, 1, 21, 12, 0, 0, 0, time.UTC).Unix()
+	now := time.Now().Add(-time.Minute).Unix()
 	features := []Feature{
 		testFeature("match", "Chile", "VIII", "high", "VIIRS NOAA-20", "h", "D", now, 50),
 		testFeature("wrong-country", "Argentina", "VIII", "high", "VIIRS NOAA-20", "h", "D", now, 50),
@@ -313,7 +312,7 @@ func TestExportMatchesFiresFilters(t *testing.T) {
 }
 
 func TestCSVExportHonorsFilters(t *testing.T) {
-	now := time.Date(2026, 1, 21, 12, 0, 0, 0, time.UTC).Unix()
+	now := time.Now().Add(-time.Minute).Unix()
 	cache.Set(FeatureCollection{
 		Type: "FeatureCollection",
 		Features: []Feature{
@@ -498,8 +497,8 @@ func TestFetchAllFWIPreservesCachedCitiesOnPartialRefresh(t *testing.T) {
 	if !ok {
 		t.Fatal("FWI cache was unexpectedly emptied after a partial refresh")
 	}
-	if cached[firstPoint.Name].FWI != 10 {
-		t.Fatalf("partial refresh replaced cached FWI = %v, want 10", cached[firstPoint.Name].FWI)
+	if cached[firstPoint.Name].FWI != 42 {
+		t.Fatalf("partial refresh failed to persist fresh FWI = %v, want 42", cached[firstPoint.Name].FWI)
 	}
 }
 

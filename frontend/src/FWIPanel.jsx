@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 
 // Plain-language danger descriptions for civilians
 const getDangerSummary = (dangerClass) => {
@@ -8,15 +8,15 @@ const getDangerSummary = (dangerClass) => {
       return 'Condiciones extremadamente peligrosas. Evite zonas rurales y forestales.'
     case 'very high':
     case 'muy alto':
-      return 'Riesgo muy alto de incendio. Extreme las precauciones al aire libre.'
+      return 'Peligro meteorológico muy alto. Extreme las precauciones al aire libre.'
     case 'high':
     case 'alto':
       return 'Condiciones favorables para incendios. No haga fogatas ni quemas.'
     case 'moderate':
     case 'moderado':
-      return 'Riesgo moderado. Precaucion con fuentes de calor al aire libre.'
+      return 'Peligro meteorológico moderado. Precaucion con fuentes de calor al aire libre.'
     default:
-      return 'Condiciones normales. Mantenga precauciones basicas.'
+      return 'Peligro meteorológico bajo según este índice. Mantenga precauciones básicas.'
   }
 }
 
@@ -32,6 +32,7 @@ const getDangerLabel = (dangerClass) => {
 }
 
 function FWIPanel({ isMobile, collapsed: controlledCollapsed, onToggle }) {
+  const requestRef = useRef(null)
   const [fwiData, setFwiData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
@@ -46,21 +47,28 @@ function FWIPanel({ isMobile, collapsed: controlledCollapsed, onToggle }) {
   useEffect(() => {
     fetchFWI()
     const interval = setInterval(fetchFWI, 5 * 60 * 1000)
-    return () => clearInterval(interval)
+    return () => { clearInterval(interval); requestRef.current?.abort() }
   }, [])
 
   const fetchFWI = async () => {
+    requestRef.current?.abort()
+    const controller = new AbortController()
+    requestRef.current = controller
+    const timeout = setTimeout(() => controller.abort(), 60000)
+    setLoading(true)
     try {
       setError(null)
-      const res = await fetch('/api/fwi')
+      const res = await fetch('/api/fwi', { signal: controller.signal })
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const data = await res.json()
+      if (controller.signal.aborted) return
       setFwiData(data)
+      setSelectedCity(current => data[current] ? current : Object.keys(data).sort()[0] || '')
     } catch (err) {
-      console.error('FWI fetch error:', err)
-      setError(err.message)
+      if (requestRef.current === controller) setError(controller.signal.aborted ? 'La consulta tardó demasiado. Vuelva a intentar.' : err.message)
     } finally {
-      setLoading(false)
+      clearTimeout(timeout)
+      if (requestRef.current === controller) setLoading(false)
     }
   }
 
@@ -120,7 +128,7 @@ function FWIPanel({ isMobile, collapsed: controlledCollapsed, onToggle }) {
       >
         <h3>
           <span>
-            <span className="panel-title">Riesgo de Incendio</span>
+            <span className="panel-title">Peligro meteorológico</span>
             <span className="panel-subtitle">{selectedData ? selectedCity : 'Indice meteorologico'}</span>
           </span>
           {selectedData && (
@@ -153,11 +161,12 @@ function FWIPanel({ isMobile, collapsed: controlledCollapsed, onToggle }) {
       {!collapsed && !loading && !error && !selectedData && (
         <div className="fwi-empty">
           <strong>Sin datos de riesgo disponibles</strong>
-          <span>El panel se actualizara cuando el backend entregue ciudades de referencia.</span>
+          <span>El panel se actualizará cuando haya datos completos de referencia.</span>
+          <button type="button" onClick={fetchFWI}>Reintentar</button>
         </div>
       )}
 
-      {!collapsed && !loading && !error && selectedData && (
+      {!collapsed && selectedData && (
         <div className="fwi-content">
           {/* City Selector */}
           <div className="fwi-city-select">
@@ -172,6 +181,9 @@ function FWIPanel({ isMobile, collapsed: controlledCollapsed, onToggle }) {
             </select>
           </div>
 
+          <p className="fwi-method-note">Estimación diaria FWI; no es una probabilidad de incendio ni una alerta oficial. Umbrales orientativos sin calibración local.</p>
+          <p className="fwi-method-note">{selectedData.valid_at ? `Válido: ${new Date(selectedData.valid_at).toLocaleString('es-CL', { timeZone: 'UTC' }) + ' UTC'}. ` : ''}Historia: {selectedData.history_days || 0} días; inicialización estimada.</p>
+          {(selectedData.stale || Object.keys(fwiData || {}).length < 16) && <p role="status" className="fwi-method-note">Datos parciales o desactualizados. Se conserva la última estimación disponible. <button onClick={fetchFWI}>Reintentar</button></p>}
           {/* Main FWI Display */}
           <div className="fwi-main">
             <div className="fwi-value" style={{ color: selectedData.danger_color }}>
@@ -204,7 +216,7 @@ function FWIPanel({ isMobile, collapsed: controlledCollapsed, onToggle }) {
               <span className="weather-value">{selectedData.wind_speed} km/h</span>
             </div>
             <div className="weather-item">
-              <span className="weather-label">Lluvia</span>
+              <span className="weather-label">Lluvia (24 h al mediodía estándar)</span>
               <span className="weather-value">{selectedData.precipitation} mm</span>
             </div>
           </div>
@@ -262,8 +274,8 @@ function FWIPanel({ isMobile, collapsed: controlledCollapsed, onToggle }) {
             </div>
 
             <div className="component-item">
-              <span className="component-name" title="Velocidad a la que un incendio puede crecer">
-                Propagacion
+              <span className="component-name" title="Índice relativo bajo condiciones estándar; no estima velocidad real">
+                Índice de propagación
               </span>
               <div className="component-bar-bg">
                 <div
@@ -274,7 +286,7 @@ function FWIPanel({ isMobile, collapsed: controlledCollapsed, onToggle }) {
                   }}
                 />
               </div>
-              <span className="component-value">{selectedData.isi > 10 ? 'Rapida' : 'Normal'}</span>
+              <span className="component-value">{selectedData.isi > 10 ? 'Alto' : 'Bajo'}</span>
             </div>
           </div>
 

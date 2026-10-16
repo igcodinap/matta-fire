@@ -109,85 +109,9 @@ func (c *FireCache) GetError() (string, time.Time) {
 // WebSocket Hub
 // =============================================================================
 
-var upgrader = websocket.Upgrader{
-	CheckOrigin: func(r *http.Request) bool {
-		return true // Allow all origins for development
-	},
-}
-
-type WSClient struct {
-	conn *websocket.Conn
-	mu   sync.Mutex
-}
-
-func (c *WSClient) WriteJSON(v interface{}) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.conn.WriteJSON(v)
-}
-
-type WSHub struct {
-	clients    map[*WSClient]bool
-	broadcast  chan WSMessage
-	register   chan *WSClient
-	unregister chan *WSClient
-	mu         sync.Mutex
-}
-
-var hub = &WSHub{
-	clients:    make(map[*WSClient]bool),
-	broadcast:  make(chan WSMessage, 100),
-	register:   make(chan *WSClient, 100),
-	unregister: make(chan *WSClient, 100),
-}
+var upgrader = websocket.Upgrader{CheckOrigin: allowedOrigin}
 
 var fetchFromSourceFunc = fetchFromSource
-
-func (h *WSHub) run() {
-	for {
-		select {
-		case client := <-h.register:
-			h.mu.Lock()
-			h.clients[client] = true
-			h.mu.Unlock()
-			log.Printf("WebSocket client connected. Total: %d", len(h.clients))
-
-		case client := <-h.unregister:
-			h.mu.Lock()
-			if _, ok := h.clients[client]; ok {
-				delete(h.clients, client)
-				client.conn.Close()
-			}
-			h.mu.Unlock()
-			log.Printf("WebSocket client disconnected. Total: %d", len(h.clients))
-
-		case message := <-h.broadcast:
-			h.mu.Lock()
-			for client := range h.clients {
-				err := client.WriteJSON(message)
-				if err != nil {
-					client.conn.Close()
-					delete(h.clients, client)
-				}
-			}
-			h.mu.Unlock()
-		}
-	}
-}
-
-func (h *WSHub) BroadcastUpdate(data FeatureCollection) {
-	h.broadcast <- WSMessage{
-		Type:    "update",
-		Payload: data,
-	}
-}
-
-func (h *WSHub) BroadcastAlert(alert FireAlert) {
-	h.broadcast <- WSMessage{
-		Type:    "alert",
-		Payload: alert,
-	}
-}
 
 // =============================================================================
 // NASA FIRMS Data Fetcher
@@ -209,7 +133,8 @@ func fetchFIRMSData() error {
 		return err
 	}
 
-	var allFeatures []Feature
+	allFeatures := []Feature{}
+	failedSources := 0
 	sourceCounts := make(map[string]int)
 	previousFeatures := make(map[string]bool)
 
@@ -249,6 +174,12 @@ func fetchFIRMSData() error {
 
 		if lastErr != nil {
 			log.Printf("Warning: All servers failed for %s: %v", source.Name, lastErr)
+			failedSources++
+			for _, previous := range oldData.Features {
+				if previous.Properties.Satellite == source.Name {
+					allFeatures = append(allFeatures, previous)
+				}
+			}
 			continue
 		}
 
@@ -281,6 +212,11 @@ func fetchFIRMSData() error {
 		return err
 	}
 
+	allFeatures = retainedObservations(allFeatures, time.Now())
+	fireHistory.Replace(allFeatures)
+	for i := range allFeatures {
+		applyHistory(&allFeatures[i], fireHistory)
+	}
 	// Build metadata
 	sources := make([]string, 0, len(sourceCounts))
 	for s := range sourceCounts {
@@ -302,10 +238,16 @@ func fetchFIRMSData() error {
 			RefreshIntervalSeconds: 60,
 			SourceNotice:           sourceNotice,
 			OfficialNotice:         officialNotice,
+			Partial:                failedSources > 0,
+			AvailableDays:          2,
+			LatestObservation:      latestObservation(allFeatures),
 		},
 	}
 
 	cache.Set(collection, sourceCounts)
+	if failedSources > 0 {
+		cache.SetError(fmt.Errorf("%d FIRMS sources unavailable; retaining recent observations", failedSources))
+	}
 
 	// Broadcast update to WebSocket clients
 	hub.BroadcastUpdate(collection)
@@ -318,7 +260,7 @@ func fetchFromSource(url, sourceName string) ([]Feature, error) {
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Get(url)
 	if err != nil {
-		return nil, fmt.Errorf("HTTP request failed: %w", err)
+		return nil, fmt.Errorf("FIRMS request failed")
 	}
 	defer resp.Body.Close()
 
@@ -329,15 +271,8 @@ func fetchFromSource(url, sourceName string) ([]Feature, error) {
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("API returned status %d: %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("FIRMS returned status %d", resp.StatusCode)
 	}
-
-	// Log first 200 chars of response for debugging
-	preview := string(body)
-	if len(preview) > 200 {
-		preview = preview[:200]
-	}
-	log.Printf("[%s] Response preview: %s", sourceName, preview)
 
 	// Check for API errors in response body
 	bodyStr := string(body)
@@ -365,24 +300,22 @@ func parseCSV(r io.Reader, sourceName string) ([]Feature, error) {
 		colIndex[strings.ToLower(strings.TrimSpace(col))] = i
 	}
 
-	var features []Feature
+	for _, required := range []string{"latitude", "longitude", "frp", "acq_date", "acq_time"} {
+		if _, ok := colIndex[required]; !ok {
+			return nil, fmt.Errorf("FIRMS response missing required column %s", required)
+		}
+	}
+	features := []Feature{}
+	rowsSeen := 0
 
 	for {
 		record, err := reader.Read()
 		if err == io.EOF {
 			break
 		}
+		rowsSeen++
 		if err != nil {
 			continue
-		}
-
-		// Skip low-confidence detections *before* parseRecord side effects
-		// (sun glint, industrial heat sources, volcanic activity)
-		if idx, ok := colIndex["confidence"]; ok && idx < len(record) {
-			conf := strings.ToLower(strings.TrimSpace(record[idx]))
-			if conf == "l" || conf == "low" {
-				continue
-			}
 		}
 
 		feature, err := parseRecord(record, colIndex, sourceName)
@@ -393,18 +326,13 @@ func parseCSV(r io.Reader, sourceName string) ([]Feature, error) {
 		features = append(features, feature)
 	}
 
+	if rowsSeen > 0 && len(features) == 0 {
+		return nil, fmt.Errorf("FIRMS response contained data rows but no valid observations")
+	}
 	return features, nil
 }
 
 func parseRecord(record []string, colIndex map[string]int, sourceName string) (Feature, error) {
-	getFloat := func(name string) float64 {
-		if idx, ok := colIndex[name]; ok && idx < len(record) {
-			val, _ := strconv.ParseFloat(strings.TrimSpace(record[idx]), 64)
-			return val
-		}
-		return 0
-	}
-
 	getString := func(name string) string {
 		if idx, ok := colIndex[name]; ok && idx < len(record) {
 			return strings.TrimSpace(record[idx])
@@ -412,19 +340,44 @@ func parseRecord(record []string, colIndex map[string]int, sourceName string) (F
 		return ""
 	}
 
-	lat := getFloat("latitude")
-	lon := getFloat("longitude")
+	numeric := make(map[string]float64)
+	for _, field := range []string{"brightness", "bright_ti4", "bright_t31", "bright_ti5", "scan", "track"} {
+		text := getString(field)
+		if text == "" {
+			continue
+		}
+		value, err := strconv.ParseFloat(text, 64)
+		if err != nil || !finite(value) {
+			return Feature{}, fmt.Errorf("invalid numeric field %s", field)
+		}
+		numeric[field] = value
+	}
+	brightnessField, thermalField := "bright_ti4", "bright_ti5"
+	if getString(brightnessField) == "" {
+		brightnessField = "brightness"
+	}
+	if getString(thermalField) == "" {
+		thermalField = "bright_t31"
+	}
 
-	if lat == 0 && lon == 0 {
+	lat, latErr := parseCoordinateParam("latitude", getString("latitude"), -90, 90)
+	lon, lonErr := parseCoordinateParam("longitude", getString("longitude"), -180, 180)
+	if latErr != nil || lonErr != nil {
 		return Feature{}, fmt.Errorf("invalid coordinates")
 	}
 
-	frp := getFloat("frp")
+	frp, frpErr := strconv.ParseFloat(getString("frp"), 64)
+	if frpErr != nil {
+		return Feature{}, fmt.Errorf("invalid fire radiative power")
+	}
 	acqDate := getString("acq_date")
 	acqTime := getString("acq_time")
 
 	// Calculate timestamp and observed time for time slider (UTC)
 	timestamp, observedAt := parseFIRMSTime(acqDate, acqTime)
+	if observedAt.IsZero() || !finite(frp) || frp < 0 {
+		return Feature{}, fmt.Errorf("invalid observation")
+	}
 
 	// Determine intensity level
 	intensity := "low"
@@ -442,10 +395,11 @@ func parseRecord(record []string, colIndex map[string]int, sourceName string) (F
 	country := determineCountry(lat, lon, region)
 
 	// Get wind data for this location from the grid
-	windSpeed, windDirection := windGrid.GetWindForLocation(lat, lon)
+	windPoint, windDistance, windAvailable := windGrid.Nearest(lat, lon, time.Now())
+	windSpeed, windDirection := windPoint.Speed, windPoint.Direction
 
-	// Add to fire history (deduplication happens here)
-	fireRecord := fireHistory.AddDetection(lat, lon, frp, region, sourceName, acqDate, acqTime, observedAt, windSpeed, windDirection)
+	// Initial group values; the retained snapshot supplies final group statistics.
+	fireRecord := &FireRecord{GridID: GetGridID(lat, lon), DetectionCount: 1, Severity: calculateSeverity(1, frp, 0), FirstSeen: observedAt, LastSeen: observedAt, MaxFRP: frp}
 
 	return Feature{
 		Type: "Feature",
@@ -454,28 +408,33 @@ func parseRecord(record []string, colIndex map[string]int, sourceName string) (F
 			Coordinates: []float64{lon, lat},
 		},
 		Properties: Properties{
-			Latitude:      lat,
-			Longitude:     lon,
-			Brightness:    getFloat("bright_ti4"),
-			Scan:          getFloat("scan"),
-			Track:         getFloat("track"),
-			AcqDate:       acqDate,
-			AcqTime:       acqTime,
-			Satellite:     sourceName,
-			Instrument:    getString("instrument"),
-			Confidence:    getString("confidence"),
-			Version:       getString("version"),
-			BrightT31:     getFloat("bright_ti5"),
-			FRP:           frp,
-			DayNight:      getString("daynight"),
-			Timestamp:     timestamp,
-			ObservedAt:    observedAt,
-			Region:        region,
-			RegionName:    regionName,
-			Country:       country,
-			Intensity:     intensity,
-			WindSpeed:     windSpeed,
-			WindDirection: windDirection,
+			Latitude:        lat,
+			Longitude:       lon,
+			Brightness:      numeric[brightnessField],
+			Scan:            numeric["scan"],
+			Track:           numeric["track"],
+			AcqDate:         acqDate,
+			AcqTime:         acqTime,
+			Satellite:       sourceName,
+			Instrument:      getString("instrument"),
+			Confidence:      getString("confidence"),
+			ConfidenceLevel: normalizeConfidence(getString("confidence")),
+			Version:         getString("version"),
+			BrightT31:       numeric[thermalField],
+			FRP:             frp,
+			DayNight:        getString("daynight"),
+			Timestamp:       timestamp,
+			ObservedAt:      observedAt,
+			Region:          region,
+			RegionName:      regionName,
+			Country:         country,
+			Intensity:       intensity,
+			WindSpeed:       windSpeed,
+			WindDirection:   windDirection,
+			WindAvailable:   windAvailable,
+			WindLocation:    windPoint.Name,
+			WindDistanceKM:  windDistance,
+			WindObservedAt:  windTime(windPoint, windAvailable),
 			// Fire history data
 			GridID:         fireRecord.GridID,
 			DetectionCount: fireRecord.DetectionCount,
@@ -487,50 +446,37 @@ func parseRecord(record []string, colIndex map[string]int, sourceName string) (F
 	}, nil
 }
 
-func parseTimestamp(date, timeStr string) int64 {
-	// Date format: 2026-01-21, Time format: 0516 (HHMM)
-	if len(date) < 10 || len(timeStr) < 4 {
-		return time.Now().Unix()
-	}
-
-	hour, _ := strconv.Atoi(timeStr[:2])
-	minute, _ := strconv.Atoi(timeStr[2:4])
-
-	t, err := time.Parse("2006-01-02", date)
-	if err != nil {
-		return time.Now().Unix()
-	}
-
-	t = t.Add(time.Duration(hour)*time.Hour + time.Duration(minute)*time.Minute)
-	return t.Unix()
-}
-
 // parseFIRMSTime interprets FIRMS acq_date and acq_time as UTC and returns Unix timestamp and ObservedAt time.
 func parseFIRMSTime(acqDate, acqTime string) (unix int64, observedAt time.Time) {
 	// Normalize acqTime to 4 digits (pad with leading zeros if needed)
 	// FIRMS can return "432" instead of "0432"
-	timeStr := acqTime
+	timeStr := strings.TrimSpace(acqTime)
+	if len(timeStr) == 0 || len(timeStr) > 4 {
+		return 0, time.Time{}
+	}
+	for _, digit := range timeStr {
+		if digit < '0' || digit > '9' {
+			return 0, time.Time{}
+		}
+	}
 	for len(timeStr) < 4 {
 		timeStr = "0" + timeStr
 	}
 
 	if len(acqDate) < 10 || len(timeStr) < 4 {
-		now := time.Now().UTC()
-		return now.Unix(), now
+		return 0, time.Time{}
 	}
 
 	hour, hourErr := strconv.Atoi(timeStr[:2])
 	minute, minuteErr := strconv.Atoi(timeStr[2:4])
 	if hourErr != nil || minuteErr != nil || hour < 0 || hour > 23 || minute < 0 || minute > 59 {
-		now := time.Now().UTC()
-		return now.Unix(), now
+		return 0, time.Time{}
 	}
 
 	// Parse date in UTC explicitly
 	t, err := time.Parse("2006-01-02", acqDate)
 	if err != nil {
-		now := time.Now().UTC()
-		return now.Unix(), now
+		return 0, time.Time{}
 	}
 
 	t = t.Add(time.Duration(hour)*time.Hour + time.Duration(minute)*time.Minute)
@@ -647,33 +593,22 @@ func pointInPolygon(x, y float64, polygon [][]float64) bool {
 // =============================================================================
 
 func filterFeatures(features []Feature, input *FiresInput) []Feature {
-	var result []Feature
+	result := []Feature{}
+	cutoff := time.Now().Add(-time.Duration(input.Days) * 24 * time.Hour).Unix()
 
 	for _, f := range features {
+		if input.Days > 0 && f.Properties.Timestamp < cutoff {
+			continue
+		}
 		// Source filter
 		if input.Source != "all" && input.Source != "" {
-			if !strings.Contains(strings.ToUpper(f.Properties.Satellite), strings.ToUpper(input.Source)) {
+			if normalizeSource(f.Properties.Satellite) != normalizeSource(input.Source) {
 				continue
 			}
 		}
 
-		// Confidence filter
-		if input.Confidence != "all" && input.Confidence != "" {
-			conf := strings.ToLower(f.Properties.Confidence)
-			switch strings.ToLower(input.Confidence) {
-			case "low":
-				if conf != "l" && conf != "low" {
-					continue
-				}
-			case "nominal":
-				if conf != "n" && conf != "nominal" {
-					continue
-				}
-			case "high":
-				if conf != "h" && conf != "high" {
-					continue
-				}
-			}
+		if input.Confidence != "all" && input.Confidence != "" && normalizeConfidence(f.Properties.Confidence) != strings.ToLower(input.Confidence) {
+			continue
 		}
 
 		// FRP filter
@@ -776,7 +711,7 @@ func startBackgroundWorker(ctx context.Context) {
 			}
 			// Log fire history stats
 			stats := fireHistory.GetStats()
-			log.Printf("Fire history: %d unique fires, %d total detections",
+			log.Printf("Fire history: %d grid groups, %d total detections",
 				stats["total_unique_fires"], stats["total_detections"])
 		case <-windTicker.C:
 			log.Println("Refreshing wind grid data...")
@@ -784,9 +719,11 @@ func startBackgroundWorker(ctx context.Context) {
 				log.Printf("Wind grid refresh failed: %v", err)
 			}
 		case <-cleanupTicker.C:
+			data, _ := cache.Get()
+			fireHistory.Replace(retainedObservations(data.Features, time.Now()))
 			removed := fireHistory.Cleanup()
 			if removed > 0 {
-				log.Printf("Fire history cleanup: removed %d fires older than 24h", removed)
+				log.Printf("Fire history cleanup: removed %d groups outside the rolling 48-hour window", removed)
 			}
 		}
 	}
@@ -796,22 +733,10 @@ func startBackgroundWorker(ctx context.Context) {
 // HTTP Handlers
 // =============================================================================
 
-func corsMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-
-		if r.Method == "OPTIONS" {
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-
-		next.ServeHTTP(w, r)
-	})
-}
-
 func getFiresHandler(ctx context.Context, input *FiresInput) (*FiresOutput, error) {
+	if err := validateFilters(input); err != nil {
+		return nil, huma.Error422UnprocessableEntity(err.Error())
+	}
 	data, _ := cache.Get()
 
 	// Apply filters
@@ -846,16 +771,56 @@ func getHealthHandler(ctx context.Context, input *struct{}) (*HealthOutput, erro
 		}
 	}
 
+	providers := map[string]string{"firms": "ok", "wind": "ok", "fwi": "ok"}
+	if lastError != "" || lastUpdated.IsZero() || time.Since(lastUpdated) > 3*time.Minute {
+		providers["firms"] = "degraded"
+	}
+	windGrid.mu.RLock()
+	if windGrid.lastError != "" || len(windGrid.points) < len(ChileanMonitoringPoints) || time.Since(windGrid.lastUpdated) > 2*time.Hour {
+		providers["wind"] = "degraded"
+	}
+	for _, point := range windGrid.points {
+		if point.ObservedAt.IsZero() || time.Since(point.ObservedAt) > 2*time.Hour {
+			providers["wind"] = "degraded"
+		}
+	}
+	windGrid.mu.RUnlock()
+	fwiCache.mu.RLock()
+	if len(fwiCache.data) == 0 {
+		providers["fwi"] = "pending"
+	} else if fwiCache.partial || time.Since(fwiCache.updatedAt) > fwiCacheTTL {
+		providers["fwi"] = "degraded"
+	}
+	for _, value := range fwiCache.data {
+		if value.ValidAt.IsZero() || value.ValidAt.Before(standardNoon(time.Now(), standardOffset(value.Latitude, value.Longitude))) {
+			providers["fwi"] = "degraded"
+		}
+	}
+	fwiCache.mu.RUnlock()
+	for _, state := range providers {
+		if state != "ok" {
+			status = "degraded"
+		}
+	}
+	latest := latestObservation(data.Features)
+	var observationAge *int64
+	if latest != nil {
+		age := int64(time.Since(*latest).Seconds())
+		observationAge = &age
+	}
 	return &HealthOutput{
 		Body: HealthStatus{
-			Status:      status,
-			FireCount:   len(data.Features),
-			LastUpdated: lastUpdatedStr,
-			Sources:     sourceCounts,
-			RefreshRate: "1 minute",
-			NextRefresh: nextRefresh.Format(time.RFC3339),
-			LastError:   lastError,
-			LastErrorAt: lastErrorAtStr,
+			Status:                status,
+			Providers:             providers,
+			LatestObservation:     latest,
+			ObservationAgeSeconds: observationAge,
+			FireCount:             len(data.Features),
+			LastUpdated:           lastUpdatedStr,
+			Sources:               sourceCounts,
+			RefreshRate:           "1 minute",
+			NextRefresh:           nextRefresh.Format(time.RFC3339),
+			LastError:             lastError,
+			LastErrorAt:           lastErrorAtStr,
 		},
 	}, nil
 }
@@ -874,29 +839,14 @@ func exportHandler(w http.ResponseWriter, r *http.Request) {
 		format = "geojson"
 	}
 
-	// Parse filters from query params
-	input := &FiresInput{
-		Source:     r.URL.Query().Get("source"),
-		Confidence: r.URL.Query().Get("confidence"),
-		Intensity:  r.URL.Query().Get("intensity"),
-		DayNight:   r.URL.Query().Get("daynight"),
-		Region:     r.URL.Query().Get("region"),
+	if format != "csv" && format != "geojson" {
+		http.Error(w, "format must be csv or geojson", http.StatusUnprocessableEntity)
+		return
 	}
-
-	if minFrp := r.URL.Query().Get("min_frp"); minFrp != "" {
-		input.MinFRP, _ = strconv.ParseFloat(minFrp, 64)
-	}
-	if maxFrp := r.URL.Query().Get("max_frp"); maxFrp != "" {
-		input.MaxFRP, _ = strconv.ParseFloat(maxFrp, 64)
-	}
-	if fromTs := r.URL.Query().Get("from_ts"); fromTs != "" {
-		input.FromTS, _ = strconv.ParseInt(fromTs, 10, 64)
-	}
-	if toTs := r.URL.Query().Get("to_ts"); toTs != "" {
-		input.ToTS, _ = strconv.ParseInt(toTs, 10, 64)
-	}
-	if chileOnly := r.URL.Query().Get("chile_only"); chileOnly == "true" {
-		input.ChileOnly = true
+	input, err := parseFireFilters(r.URL.Query())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+		return
 	}
 
 	data, _ := cache.Get()
@@ -916,7 +866,7 @@ func exportHandler(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Disposition", "attachment; filename=fires.csv")
 
 		writer := csv.NewWriter(w)
-		writer.Write([]string{"latitude", "longitude", "observed_at", "fetched_at", "brightness", "frp", "confidence", "acq_date", "acq_time", "satellite", "daynight", "country", "region", "region_name", "intensity", "severity", "detection_count", "max_frp", "wind_speed", "wind_direction", "source_notice"})
+		writer.Write([]string{"latitude", "longitude", "observed_at", "fetched_at", "brightness", "frp", "confidence", "acq_date", "acq_time", "satellite", "daynight", "country", "region", "region_name", "intensity", "severity", "detection_count", "max_frp", "wind_speed", "wind_direction", "source_notice", "wind_available", "wind_location", "wind_distance_km", "wind_observed_at", "wind_context"})
 
 		for _, f := range filtered {
 			p := f.Properties
@@ -927,6 +877,15 @@ func exportHandler(w http.ResponseWriter, r *http.Request) {
 			fetchedAtStr := ""
 			if !fetchedAt.IsZero() {
 				fetchedAtStr = fetchedAt.Format(time.RFC3339)
+			}
+			windSpeed, windDirection, windAt, windDistance := "", "", "", ""
+			if p.WindAvailable {
+				windSpeed = fmt.Sprintf("%.2f", p.WindSpeed)
+				windDirection = fmt.Sprintf("%.0f", p.WindDirection)
+				windDistance = fmt.Sprintf("%.1f", p.WindDistanceKM)
+				if p.WindObservedAt != nil {
+					windAt = p.WindObservedAt.Format(time.RFC3339)
+				}
 			}
 			writer.Write([]string{
 				fmt.Sprintf("%.5f", p.Latitude),
@@ -947,9 +906,10 @@ func exportHandler(w http.ResponseWriter, r *http.Request) {
 				p.Severity,
 				fmt.Sprintf("%d", p.DetectionCount),
 				fmt.Sprintf("%.2f", p.MaxFRP),
-				fmt.Sprintf("%.2f", p.WindSpeed),
-				fmt.Sprintf("%.0f", p.WindDirection),
+				windSpeed,
+				windDirection,
 				sourceNotice,
+				strconv.FormatBool(p.WindAvailable), p.WindLocation, windDistance, windAt, "current regional reference; not observation-time wind or spread prediction",
 			})
 		}
 		writer.Flush()
@@ -974,34 +934,26 @@ func wsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client := &WSClient{conn: conn}
-	hub.register <- client
-
-	// Send current data immediately (using the mutex-protected WriteJSON)
+	client := &WSClient{conn: conn, send: make(chan WSMessage, 8)}
 	data, _ := cache.Get()
-	client.WriteJSON(WSMessage{
-		Type:    "update",
-		Payload: data,
-	})
-
-	// Keep connection alive and handle disconnection
-	go func() {
-		defer func() {
-			hub.unregister <- client
-		}()
-		for {
-			_, _, err := conn.ReadMessage()
-			if err != nil {
-				break
-			}
+	client.send <- WSMessage{Type: "update", Payload: data}
+	hub.register <- client
+	go client.writePump(hub)
+	conn.SetReadLimit(1024)
+	conn.SetReadDeadline(time.Now().Add(75 * time.Second))
+	conn.SetPongHandler(func(string) error { return conn.SetReadDeadline(time.Now().Add(75 * time.Second)) })
+	defer func() { hub.unregister <- client }()
+	for {
+		if _, _, err := conn.ReadMessage(); err != nil {
+			return
 		}
-	}()
+	}
+
 }
 
 // Fire statistics endpoint
 func getStatsHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 
 	stats := fireHistory.GetStats()
 	json.NewEncoder(w).Encode(stats)
@@ -1010,7 +962,6 @@ func getStatsHandler(w http.ResponseWriter, r *http.Request) {
 // Major fires endpoint (significant + major severity)
 func getMajorFiresHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 
 	majorFires := fireHistory.GetMajorFires()
 	json.NewEncoder(w).Encode(majorFires)
@@ -1065,7 +1016,6 @@ func getWindHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 
 	if _, err := io.Copy(w, resp.Body); err != nil {
 		log.Printf("Wind response write error: %v", err)
@@ -1178,7 +1128,8 @@ func main() {
 	log.Printf("Fire Weather Index (FWI): /api/fwi")
 	log.Printf("API Docs: http://localhost:%s/docs", port)
 
-	if err := http.ListenAndServe(":"+port, handler); err != nil {
+	server := &http.Server{Addr: ":" + port, Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 70 * time.Second, IdleTimeout: 90 * time.Second}
+	if err := server.ListenAndServe(); err != nil {
 		log.Fatalf("Server failed: %v", err)
 	}
 }

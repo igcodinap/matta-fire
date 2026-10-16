@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react'
-import { isFireNearPlace, getFireAlertKey, haversineKm } from './fireUtils'
+import { validatePlace } from './useSavedPlaces'
 
-function SavedPlacesPanel({ places, setPlaces, fires, onPlaceAlert, draftCoords, pickingPlace, onStartPlacePick }) {
+function SavedPlacesPanel({ places, setPlaces, draftCoords, pickingPlace, onStartPlacePick }) {
   const [showAdd, setShowAdd] = useState(false)
   const [newPlace, setNewPlace] = useState({
     name: '',
@@ -20,14 +20,7 @@ function SavedPlacesPanel({ places, setPlaces, fires, onPlaceAlert, draftCoords,
   }, [draftCoords])
   const [geolocationError, setGeolocationError] = useState(null)
   const [notificationMessage, setNotificationMessage] = useState(null)
-  const [alertSeen, setAlertSeen] = useState(() => {
-    try {
-      return new Set(JSON.parse(localStorage.getItem('matta.alertSeen.v1') || '[]'))
-    } catch {
-      return new Set()
-    }
-  })
-
+  const [validationError, setValidationError] = useState(null)
   // Request browser notification permission when user tries to add a notify-enabled place
   const requestNotificationPermission = useCallback(async () => {
     if (!('Notification' in window)) {
@@ -89,16 +82,16 @@ function SavedPlacesPanel({ places, setPlaces, fires, onPlaceAlert, draftCoords,
   }, [])
 
   const addPlace = useCallback(() => {
-    if (!newPlace.name || !newPlace.lat || !newPlace.lng) {
-      return
-    }
+    const validation = validatePlace(newPlace)
+    setValidationError(validation)
+    if (validation) return
 
     const place = {
       id: crypto.randomUUID(),
-      name: newPlace.name,
-      lat: parseFloat(newPlace.lat),
-      lng: parseFloat(newPlace.lng),
-      radiusKm: parseFloat(newPlace.radiusKm) || 10,
+      name: newPlace.name.trim(),
+      lat: Number(newPlace.lat),
+      lng: Number(newPlace.lng),
+      radiusKm: Number(newPlace.radiusKm),
       notify: newPlace.notify,
       createdAt: new Date().toISOString()
     }
@@ -129,56 +122,6 @@ function SavedPlacesPanel({ places, setPlaces, fires, onPlaceAlert, draftCoords,
       requestNotificationPermission()
     }
   }, [places, setPlaces, requestNotificationPermission])
-
-  // Check for fires near places and alert
-  useEffect(() => {
-    if (!fires?.features?.length || !places?.length) return
-
-    const newAlerts = []
-    const notifyPlaces = places.filter(p => p.notify)
-
-    fires.features.forEach(fire => {
-      if (fire.properties.country !== 'Chile') return
-
-      notifyPlaces.forEach(place => {
-        if (isFireNearPlace(place, fire)) {
-          const key = getFireAlertKey(place, fire)
-          if (!alertSeen.has(key)) {
-            newAlerts.push({ place, fire, key })
-          }
-        }
-      })
-    })
-
-    if (newAlerts.length > 0) {
-      newAlerts.forEach(({ place, fire, key }) => {
-        const distanceKm = haversineKm(place.lat, place.lng, fire.geometry.coordinates[1], fire.geometry.coordinates[0])
-
-        onPlaceAlert?.({
-          alert_type: 'saved_place',
-          message: `Incendio cerca de ${place.name}: ${distanceKm.toFixed(1)} km`,
-          feature: fire
-        })
-
-        // Show browser notification
-        if ('Notification' in window && Notification.permission === 'granted') {
-          new Notification(`Alerta: ${place.name}`, {
-            body: `Incendio detectado a ${distanceKm.toFixed(1)} km`,
-            icon: '/fire-icon.png',
-            tag: key
-          })
-        }
-
-        // Mark as seen
-        setAlertSeen(prev => {
-          const updated = new Set(prev)
-          updated.add(key)
-          localStorage.setItem('matta.alertSeen.v1', JSON.stringify([...updated]))
-          return updated
-        })
-      })
-    }
-  }, [fires, places, alertSeen, onPlaceAlert])
 
   if (pickingPlace) {
     return (
@@ -262,6 +205,8 @@ function SavedPlacesPanel({ places, setPlaces, fires, onPlaceAlert, draftCoords,
           {geolocationError && (
             <p className="geolocation-error">{geolocationError}</p>
           )}
+          <p className="notification-status">Las alertas funcionan mientras esta aplicación esté abierta, incluso con este panel cerrado.</p>
+          {validationError && <p role="alert" className="geolocation-error">{validationError}</p>}
           <button className="save-btn" onClick={addPlace}>
             Guardar
           </button>

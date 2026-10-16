@@ -3,6 +3,8 @@ import { MapContainer, TileLayer, CircleMarker, Marker, Popup, useMap, GeoJSON, 
 import MarkerClusterGroup from 'react-leaflet-cluster'
 import L from 'leaflet'
 import 'leaflet.heat'
+import { groupFires } from './fireUtils'
+import { sanitizePlaces } from './useSavedPlaces'
 
 // Chile center coordinates
 const CHILE_CENTER = [-33.45, -70.65]
@@ -12,19 +14,22 @@ const DEFAULT_ZOOM = 5
 const CHILE_MAX_BOUNDS = [[-58, -80], [-15, -60]]
 
 // Tile layers for themes
+const CARTO_BASEMAPS_API_KEY = (import.meta.env.VITE_CARTO_BASEMAPS_API_KEY || '').trim()
+const CARTO_KEY_QUERY = CARTO_BASEMAPS_API_KEY ? `?key=${encodeURIComponent(CARTO_BASEMAPS_API_KEY)}` : ''
+
 const TILE_LAYERS = {
   dark: {
-    url: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
-    attribution: '&copy; <a href="https://carto.com/">CARTO</a>'
+    url: `https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png${CARTO_KEY_QUERY}`,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>'
   },
   light: {
-    url: 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png',
-    attribution: '&copy; <a href="https://carto.com/">CARTO</a>'
+    url: `https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png${CARTO_KEY_QUERY}`,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>'
   }
 }
 
 // Severity-based color scale (replaces FRP-based colors)
-// Industry standard: color = severity/status, not raw intensity
+// Colors describe the observation-group heuristic, not physical damage.
 const getFillColor = (severity) => {
   switch (severity) {
     case 'major':       return '#dc2626'  // red
@@ -34,7 +39,7 @@ const getFillColor = (severity) => {
   }
 }
 
-// Smaller radii — one marker per fire, not per detection
+// One marker per grid group, with smaller trail points for earlier detections.
 const getRadius = (severity) => {
   switch (severity) {
     case 'major':       return 8
@@ -49,13 +54,6 @@ const getWindDirectionLabel = (degrees) => {
   const directions = ['Norte', 'Noreste', 'Este', 'Sureste', 'Sur', 'Suroeste', 'Oeste', 'Noroeste']
   const index = Math.round(degrees / 45) % 8
   return directions[index]
-}
-
-// Open-Meteo reports where the wind blows FROM (meteorological convention).
-// Fire spreads the opposite way — always show both to avoid dangerous confusion.
-const getSpreadDirectionLabel = (degrees) => {
-  if (degrees === undefined || degrees === null) return ''
-  return getWindDirectionLabel((degrees + 180) % 360)
 }
 
 // Human-readable age of a unix timestamp (seconds)
@@ -100,19 +98,19 @@ const getSeverityIcon = (severity) => {
 
 const getSeverityLabel = (severity) => {
   switch (severity) {
-    case 'major': return 'Grave'
-    case 'significant': return 'Importante'
-    case 'moderate': return 'Moderado'
-    default: return 'Menor'
+    case 'major': return 'Muy alta'
+    case 'significant': return 'Alta'
+    case 'moderate': return 'Moderada'
+    default: return 'Baja'
   }
 }
 
 const getSeverityDescription = (severity) => {
   switch (severity) {
-    case 'major': return 'Incendio de gran magnitud. Alejese de la zona.'
-    case 'significant': return 'Incendio importante. Mantengase alerta.'
-    case 'moderate': return 'Foco moderado detectado por satelite.'
-    default: return 'Foco menor detectado por satelite.'
+    case 'major': return 'Actividad satelital muy alta en esta cuadrícula.'
+    case 'significant': return 'Actividad satelital alta en esta cuadrícula.'
+    case 'moderate': return 'Actividad satelital moderada.'
+    default: return 'Actividad satelital baja.'
   }
 }
 
@@ -197,9 +195,19 @@ const regionStyle = {
 
 // ESA WorldCover WMS configuration
 const VEGETATION_WMS = {
-  url: 'https://services.terrascope.be/wms/v2',
-  layers: 'WORLDCOVER_2020_MAP',
+  url: 'https://mapproxy.terrascope.be/mapproxy/service',
+  layers: 'esa-worldcover-map-10m-2020-v1_map',
   attribution: '© ESA WorldCover 2020'
+}
+
+function VegetationLayer({ onStatus }) {
+  const failed = React.useRef(false)
+  const events = useMemo(() => ({
+    loading: () => { if (!failed.current) onStatus('loading') },
+    tileerror: () => { failed.current = true; onStatus('error') },
+    load: () => { if (!failed.current) onStatus('ready') }
+  }), [onStatus])
+  return <WMSTileLayer url={VEGETATION_WMS.url} layers={VEGETATION_WMS.layers} format="image/png" transparent opacity={0.6} attribution={VEGETATION_WMS.attribution} eventHandlers={events} />
 }
 
 // HTML-based fire icon for MarkerClusterGroup (CircleMarker can't be clustered)
@@ -251,15 +259,15 @@ const FirePopupContent = ({ props, lat, lng }) => {
   return (
     <div className="fire-popup">
       <h3>
-        {getSeverityIcon(props.severity)} Foco de Incendio
+        {getSeverityIcon(props.severity)} Grupo de detecciones
         <span className={`severity-badge ${props.severity}`}>
           {getSeverityLabel(props.severity)}
         </span>
       </h3>
-      <p className="fire-description">{getSeverityDescription(props.severity)}</p>
+      <p className="fire-description">{getSeverityDescription(props.severity)} Clasificación heurística; no determina daños ni incidentes independientes.</p>
       {props.detection_count > 1 && (
         <p className="fire-duration">
-          Activo desde {props.first_seen} ({props.duration})
+          Observaciones desde {props.first_seen} ({props.duration})
         </p>
       )}
       <p><strong>Ubicación:</strong> {locationLabel}</p>
@@ -272,17 +280,11 @@ const FirePopupContent = ({ props, lat, lng }) => {
         <strong>Detectado:</strong> {formatDetectionTime(props.timestamp)} ({props.daynight === 'D' ? 'de dia' : 'de noche'})
         {ageLabel && <span className="fire-age"> · {ageLabel}</span>}
       </p>
-      {props.wind_speed > 0 && (
+      {props.wind_available && (
         <div className="fire-wind-info">
-          <p>
-            <strong>Viento:</strong> {props.wind_speed?.toFixed(0)} km/h desde el {getWindDirectionLabel(props.wind_direction)}
-            {props.wind_direction !== undefined && props.wind_direction !== null && (
-              <span className="fire-spread"> · el fuego se propaga hacia el {getSpreadDirectionLabel(props.wind_direction)}</span>
-            )}
-          </p>
-          {props.wind_speed >= 20 && (
-            <p className="fire-wind-warning">Viento fuerte - el fuego puede propagarse rapidamente</p>
-          )}
+          <p><strong>Viento regional de referencia:</strong> {props.wind_speed?.toFixed(0)} km/h desde el {getWindDirectionLabel(props.wind_direction)}.</p>
+          <p>{props.wind_location} · {props.wind_distance_km?.toFixed(0)} km del punto · {new Date(props.wind_observed_at).toLocaleString('es-CL')}</p>
+          <p>No representa el viento durante la detección ni una simulación de propagación.</p>
         </div>
       )}
       {(props.severity === 'major' || props.severity === 'significant') && (
@@ -304,41 +306,10 @@ function MapClickHandler({ onMapClick }) {
   return null
 }
 
-function Map({ fires, theme, showHeatmap, showClusters, showVegetation, savedPlaces, onMapClick, pickingPlace }) {
+function Map({ fires, theme, showHeatmap, showClusters, showVegetation, savedPlaces, onMapClick, pickingPlace, vegetationAttempt, onVegetationStatus }) {
   const tileLayer = TILE_LAYERS[theme] || TILE_LAYERS.dark
 
-  // Group fires by grid_id — one marker per unique fire
-  // Falls back to individual markers for features without grid_id
-  const fireGroups = useMemo(() => {
-    if (!fires?.features) return []
-
-    const groups = {}
-    const ungrouped = []
-
-    fires.features.forEach(feature => {
-      const gridId = feature.properties.grid_id
-      if (!gridId) {
-        ungrouped.push(feature)
-        return
-      }
-      if (!groups[gridId]) groups[gridId] = []
-      groups[gridId].push(feature)
-    })
-
-    // For each group, sort by timestamp — latest is the "main" marker
-    const grouped = Object.values(groups).map(group => {
-      group.sort((a, b) => b.properties.timestamp - a.properties.timestamp)
-      return {
-        main: group[0],
-        trail: group.slice(1, 6), // max 5 trail dots
-      }
-    })
-
-    // Ungrouped features become single-element groups (fallback)
-    ungrouped.forEach(f => grouped.push({ main: f, trail: [] }))
-
-    return grouped
-  }, [fires])
+  const fireGroups = useMemo(() => groupFires(fires?.features), [fires])
 
   // Trail dots — past detection positions, rendered behind main markers
   const trailMarkers = useMemo(() => {
@@ -401,7 +372,7 @@ function Map({ fires, theme, showHeatmap, showClusters, showVegetation, savedPla
           icon={fireIcon(props.severity, isNew)}
           severity={props.severity}
           opacity={getAgeOpacity(props.timestamp)}
-          title={`Incendio ${getSeverityLabel(props.severity).toLowerCase()} en ${location}`}
+          title={`Actividad ${getSeverityLabel(props.severity).toLowerCase()} en ${location}`}
         >
           <Popup><FirePopupContent props={props} lat={lat} lng={lng} /></Popup>
         </Marker>
@@ -434,16 +405,7 @@ function Map({ fires, theme, showHeatmap, showClusters, showVegetation, savedPla
       {onMapClick && <MapClickHandler onMapClick={onMapClick} />}
 
       {/* Vegetation layer (ESA WorldCover) */}
-      {showVegetation && (
-        <WMSTileLayer
-          url={VEGETATION_WMS.url}
-          layers={VEGETATION_WMS.layers}
-          format="image/png"
-          transparent={true}
-          opacity={0.6}
-          attribution={VEGETATION_WMS.attribution}
-        />
-      )}
+      {showVegetation && <VegetationLayer key={vegetationAttempt} onStatus={onVegetationStatus} />}
 
       {/* Region boundaries — neutral, non-interactive */}
       <GeoJSON
@@ -471,7 +433,7 @@ function Map({ fires, theme, showHeatmap, showClusters, showVegetation, savedPla
       {!showHeatmap && !showClusters && markers}
 
       {/* Saved places markers and circles */}
-      {savedPlaces?.map(place => (
+      {sanitizePlaces(savedPlaces).map(place => (
         <React.Fragment key={place.id}>
           <Marker
             position={[place.lat, place.lng]}

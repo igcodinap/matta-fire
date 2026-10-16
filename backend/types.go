@@ -11,14 +11,17 @@ type FeatureCollection struct {
 
 // Metadata for the collection
 type Metadata struct {
-	TotalCount             int       `json:"total_count"`
-	Sources                []string  `json:"sources"`
-	LastUpdated            time.Time `json:"last_updated"`
-	BoundingBox            []float64 `json:"bounding_box"` // [west, south, east, north]
-	FetchedAt              time.Time `json:"fetched_at"`
-	RefreshIntervalSeconds int       `json:"refresh_interval_seconds"`
-	SourceNotice           string    `json:"source_notice"`
-	OfficialNotice         string    `json:"official_notice"`
+	TotalCount             int        `json:"total_count"`
+	Sources                []string   `json:"sources"`
+	LastUpdated            time.Time  `json:"last_updated"`
+	BoundingBox            []float64  `json:"bounding_box"` // [west, south, east, north]
+	FetchedAt              time.Time  `json:"fetched_at"`
+	RefreshIntervalSeconds int        `json:"refresh_interval_seconds"`
+	SourceNotice           string     `json:"source_notice"`
+	OfficialNotice         string     `json:"official_notice"`
+	Partial                bool       `json:"partial"`
+	AvailableDays          int        `json:"available_days"`
+	LatestObservation      *time.Time `json:"latest_observation,omitempty"`
 }
 
 // GeoJSON Feature
@@ -51,17 +54,22 @@ type Properties struct {
 	FRP        float64 `json:"frp"` // Fire Radiative Power
 	DayNight   string  `json:"daynight"`
 	// Computed fields
-	Timestamp     int64     `json:"timestamp"`      // Unix timestamp for time slider
-	ObservedAt    time.Time `json:"observed_at"`    // When fire was observed (UTC)
-	Region        string    `json:"region"`         // Chilean region name
-	RegionName    string    `json:"region_name"`    // Human-readable region or area name
-	Country       string    `json:"country"`        // Chile, Argentina, or Fuera de Chile
-	Intensity     string    `json:"intensity"`      // low, medium, high, extreme
-	WindSpeed     float64   `json:"wind_speed"`     // km/h at fire location
-	WindDirection float64   `json:"wind_direction"` // degrees (0=N, 90=E, 180=S, 270=W)
+	Timestamp       int64      `json:"timestamp"`      // Unix timestamp for time slider
+	ObservedAt      time.Time  `json:"observed_at"`    // When fire was observed (UTC)
+	Region          string     `json:"region"`         // Chilean region name
+	RegionName      string     `json:"region_name"`    // Human-readable region or area name
+	Country         string     `json:"country"`        // Chile, Argentina, or Fuera de Chile
+	Intensity       string     `json:"intensity"`      // low, medium, high, extreme
+	WindSpeed       float64    `json:"wind_speed"`     // km/h at the nearby reference point
+	WindDirection   float64    `json:"wind_direction"` // degrees (0=N, 90=E, 180=S, 270=W)
+	WindAvailable   bool       `json:"wind_available"`
+	WindLocation    string     `json:"wind_location,omitempty"`
+	WindDistanceKM  float64    `json:"wind_distance_km,omitempty"`
+	WindObservedAt  *time.Time `json:"wind_observed_at,omitempty"`
+	ConfidenceLevel string     `json:"confidence_level"`
 	// Fire history fields (from deduplication)
-	GridID         string  `json:"grid_id"`         // 1km grid cell ID
-	DetectionCount int     `json:"detection_count"` // Times detected (confidence)
+	GridID         string  `json:"grid_id"`         // 0.01-degree grid cell ID
+	DetectionCount int     `json:"detection_count"` // Unique observations in the retained window
 	Severity       string  `json:"severity"`        // minor, moderate, significant, major
 	FirstSeen      string  `json:"first_seen"`      // When fire was first detected
 	Duration       string  `json:"duration"`        // Human-readable duration
@@ -82,7 +90,7 @@ type FiresInput struct {
 	MaxFRP     float64 `query:"max_frp" doc:"Maximum Fire Radiative Power" default:"0"`
 	DayNight   string  `query:"daynight" doc:"Day or night: all, D, N" default:"all"`
 	Region     string  `query:"region" doc:"Chilean region code" default:"all"`
-	Days       int     `query:"days" doc:"Number of days of data (1-10)" default:"1" minimum:"1" maximum:"10"`
+	Days       int     `query:"days" doc:"Rolling days of observations (1-2)" default:"2" minimum:"1" maximum:"2"`
 	FromTS     int64   `query:"from_ts" doc:"Minimum timestamp (Unix seconds)" default:"0"`
 	ToTS       int64   `query:"to_ts" doc:"Maximum timestamp (Unix seconds)" default:"0"`
 	ChileOnly  bool    `query:"chile_only" doc:"Filter to Chile only" default:"false"`
@@ -93,14 +101,17 @@ type HealthOutput struct {
 }
 
 type HealthStatus struct {
-	Status      string         `json:"status"`
-	FireCount   int            `json:"fire_count"`
-	LastUpdated string         `json:"last_updated"`
-	Sources     map[string]int `json:"sources"` // Count per satellite
-	RefreshRate string         `json:"refresh_rate"`
-	NextRefresh string         `json:"next_refresh"`
-	LastError   string         `json:"last_error,omitempty"`
-	LastErrorAt string         `json:"last_error_at,omitempty"`
+	Status                string            `json:"status"`
+	Providers             map[string]string `json:"providers"`
+	LatestObservation     *time.Time        `json:"latest_observation,omitempty"`
+	ObservationAgeSeconds *int64            `json:"observation_age_seconds,omitempty"`
+	FireCount             int               `json:"fire_count"`
+	LastUpdated           string            `json:"last_updated"`
+	Sources               map[string]int    `json:"sources"` // Count per satellite
+	RefreshRate           string            `json:"refresh_rate"`
+	NextRefresh           string            `json:"next_refresh"`
+	LastError             string            `json:"last_error,omitempty"`
+	LastErrorAt           string            `json:"last_error_at,omitempty"`
 }
 
 type ExportInput struct {

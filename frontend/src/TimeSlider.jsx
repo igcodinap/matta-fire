@@ -1,6 +1,7 @@
+import { observationRange } from './fireUtils'
 import React, { useState, useEffect, useMemo, useRef } from 'react'
 
-function TimeSlider({ fires, onTimeRangeChange }) {
+function TimeSlider({ fires, onTimeRangeChange, now = Date.now() }) {
   const [isPlaying, setIsPlaying] = useState(false)
   const [currentTime, setCurrentTime] = useState(100) // percentage
   const [windowSize, setWindowSize] = useState('all') // 'all', '24h', '12h', '6h', '1h'
@@ -22,33 +23,9 @@ function TimeSlider({ fires, onTimeRangeChange }) {
     }
   }, [fires])
 
-  // Convert window size to seconds
-  const getWindowSeconds = (size) => {
-    switch (size) {
-      case '1h': return 3600
-      case '6h': return 6 * 3600
-      case '12h': return 12 * 3600
-      case '24h': return 24 * 3600
-      default: return 0 // 'all'
-    }
-  }
-
-  // Update time range when slider or window changes
   useEffect(() => {
-    const range = timeBounds.max - timeBounds.min
-    const endTime = timeBounds.min + (range * currentTime) / 100
-
-    if (windowSize === 'all') {
-      onTimeRangeChange({ min: 0, max: endTime })
-    } else {
-      const windowSecs = getWindowSeconds(windowSize)
-      const startTime = endTime - windowSecs
-      onTimeRangeChange({
-        min: Math.max(startTime, timeBounds.min),
-        max: endTime
-      })
-    }
-  }, [currentTime, windowSize, timeBounds, onTimeRangeChange])
+    onTimeRangeChange(observationRange(timeBounds, currentTime, windowSize, Math.floor(now / 1000)))
+  }, [currentTime, windowSize, timeBounds, onTimeRangeChange, now])
 
   // Animation
   useEffect(() => {
@@ -128,7 +105,7 @@ function TimeSlider({ fires, onTimeRangeChange }) {
             {/* Hide the center label at the extremes — it duplicates an end label */}
             {currentTime > 2 && currentTime < 98 ? formatTime(currentEndTime) : ''}
           </span>
-          <span>{formatTime(timeBounds.max)}</span>
+          <span>{currentTime === 100 ? `Ahora · ${formatTime(Math.floor(now / 1000))}` : formatTime(timeBounds.max)}</span>
         </div>
 
         <input
@@ -141,13 +118,14 @@ function TimeSlider({ fires, onTimeRangeChange }) {
           aria-label="Rango de tiempo de detecciones"
         />
 
+        <div className="timeline-notice">{currentTime < 100 ? 'Reproducción de detecciones; clima e indicadores no reconstruidos.' : 'Ventanas recientes respecto de la hora actual.'}</div>
         <div className="window-control">
-          <label>Mostrar:</label>
+          <label>Detecciones:</label>
           <select
             value={windowSize}
-            onChange={(e) => setWindowSize(e.target.value)}
+            onChange={(e) => { setWindowSize(e.target.value); setCurrentTime(100); setIsPlaying(false) }}
           >
-            <option value="all">Todo</option>
+            <option value="all">Todo (hasta 48 h)</option>
             <option value="24h">Ultimas 24 horas</option>
             <option value="12h">Ultimas 12 horas</option>
             <option value="6h">Ultimas 6 horas</option>

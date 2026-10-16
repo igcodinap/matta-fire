@@ -8,12 +8,12 @@ import (
 )
 
 // =============================================================================
-// Fire History System - 24h in-memory storage with 1km grid deduplication
+// Fire History System - 48h in-memory storage with 0.01-degree grid deduplication
 // =============================================================================
 
 const (
-	GridSize        = 0.01 // ~1.1km at Chile's latitude
-	MaxFireAge      = 24 * time.Hour
+	GridSize        = 0.01 // 0.01 degrees; longitude width varies with latitude
+	MaxFireAge      = 48 * time.Hour
 	CleanupInterval = 1 * time.Hour
 )
 
@@ -35,7 +35,7 @@ type FireRecord struct {
 	observedKeys   map[string]struct{}
 }
 
-// FireHistory manages the 24h fire history with deduplication
+// FireHistory manages the 48h fire history with deduplication
 type FireHistory struct {
 	mu    sync.RWMutex
 	fires map[string]*FireRecord // key: grid_id
@@ -66,7 +66,7 @@ func (h *FireHistory) AddDetection(lat, lon, frp float64, region, satellite, acq
 		observedAt = time.Now().UTC()
 	}
 	observedAt = observedAt.UTC()
-	observedKey := GetObservationID(gridID, satellite, acqDate, acqTime)
+	observedKey := fmt.Sprintf("%.5f|%.5f|%s", lat, lon, GetObservationID(gridID, satellite, acqDate, acqTime))
 
 	if existing, ok := h.fires[gridID]; ok {
 		if existing.observedKeys == nil {
@@ -123,7 +123,7 @@ func (h *FireHistory) AddDetection(lat, lon, frp float64, region, satellite, acq
 	return copyFireRecord(fire)
 }
 
-// DurationHours returns how long the fire has been burning
+// DurationHours returns the elapsed time between first and last retained observations
 func (f *FireRecord) DurationHours() float64 {
 	return f.LastSeen.Sub(f.FirstSeen).Hours()
 }
@@ -240,7 +240,9 @@ func (h *FireHistory) GetStats() map[string]interface{} {
 	}
 
 	result := map[string]interface{}{
-		"total_unique_fires": len(h.fires),
+		"total_unique_fires": len(h.fires), // Legacy field; values count grid groups, not incidents.
+		"total_grid_groups":  len(h.fires),
+		"retention_hours":    48,
 		"total_detections":   totalDetections,
 		"by_severity":        stats,
 	}
@@ -273,4 +275,66 @@ func containsString(slice []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// Rebuild from the retained observation snapshot so expired pixels cannot inflate
+// counts or peak FRP indefinitely inside an otherwise recently observed group.
+func (h *FireHistory) Replace(features []Feature) {
+	next := &FireHistory{fires: make(map[string]*FireRecord)}
+	for _, feature := range features {
+		p := feature.Properties
+		next.AddDetection(p.Latitude, p.Longitude, p.FRP, p.Region, p.Satellite, p.AcqDate, p.AcqTime, p.ObservedAt, p.WindSpeed, p.WindDirection)
+	}
+	h.mu.Lock()
+	h.fires = next.fires
+	h.mu.Unlock()
+}
+
+func applyHistory(feature *Feature, h *FireHistory) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	p := &feature.Properties
+	record := h.fires[GetGridID(p.Latitude, p.Longitude)]
+	if record == nil {
+		return
+	}
+	p.GridID = record.GridID
+	p.DetectionCount = record.DetectionCount
+	p.MaxFRP = record.MaxFRP
+	p.Severity = record.Severity
+	p.FirstSeen = record.FirstSeen.In(chileTZ).Format("02-01 15:04")
+	p.Duration = record.DurationString()
+}
+
+func retainedObservations(features []Feature, now time.Time) []Feature {
+	result := []Feature{}
+	seen := make(map[string]bool)
+	cutoff := now.Add(-MaxFireAge).Unix()
+	for _, feature := range features {
+		p := feature.Properties
+		if p.Timestamp < cutoff || p.Timestamp > now.Unix() {
+			continue
+		}
+		key := fmt.Sprintf("%.5f|%.5f|%s|%d", p.Latitude, p.Longitude, p.Satellite, p.Timestamp)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		result = append(result, feature)
+	}
+	return result
+}
+
+func latestObservation(features []Feature) *time.Time {
+	var latest int64
+	for _, feature := range features {
+		if feature.Properties.Timestamp > latest {
+			latest = feature.Properties.Timestamp
+		}
+	}
+	if latest == 0 {
+		return nil
+	}
+	value := time.Unix(latest, 0).UTC()
+	return &value
 }

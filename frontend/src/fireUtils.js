@@ -28,19 +28,10 @@ export function filterFires(features, filters, timeRange, metadata) {
 
     // Source filter
     if (filters.source && filters.source !== 'all') {
-      const sat = (p.satellite || '').toLowerCase()
-      const src = filters.source.toLowerCase()
-      if (!sat.includes(src)) return false
+      if (normalizeSource(p.satellite) !== normalizeSource(filters.source)) return false
     }
 
-    // Confidence filter
-    if (filters.confidence && filters.confidence !== 'all') {
-      const conf = (p.confidence || '').toLowerCase()
-      const filterConf = filters.confidence.toLowerCase()
-      if (filterConf === 'high' && conf !== 'h' && conf !== 'high') return false
-      if (filterConf === 'nominal' && conf !== 'n' && conf !== 'nominal') return false
-      if (filterConf === 'low' && conf !== 'l' && conf !== 'low') return false
-    }
+    if (filters.confidence && filters.confidence !== 'all' && normalizeConfidence(p.confidence) !== filters.confidence.toLowerCase()) return false
 
     // Intensity filter (based on FRP)
     if (filters.intensity && filters.intensity !== 'all') {
@@ -102,4 +93,47 @@ export function isFireNearPlace(place, fire) {
   const [lon, lat] = fire.geometry.coordinates
   const distance = haversineKm(place.lat, place.lng, lat, lon)
   return distance <= place.radiusKm
+}
+
+export function normalizeSource(value = '') {
+  const key = value.toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/NRT$/, '')
+  if (['VIIRSNOAA20', 'NOAA20'].includes(key)) return 'VIIRS_NOAA20'
+  if (['VIIRSSNPP', 'VIIRSSUOMINPP', 'SNPP', 'SUOMINPP', 'SUOMI'].includes(key)) return 'VIIRS_SNPP'
+  return key
+}
+
+export function normalizeConfidence(value) {
+  const text = String(value ?? '').trim().toLowerCase()
+  if (['l', 'low'].includes(text)) return 'low'
+  if (['n', 'nominal'].includes(text)) return 'nominal'
+  if (['h', 'high'].includes(text)) return 'high'
+  if (text !== '' && Number.isFinite(Number(text)) && Number(text) >= 0 && Number(text) <= 100) return Number(text) < 30 ? 'low' : Number(text) < 80 ? 'nominal' : 'high'
+  return 'unknown'
+}
+
+export function groupFires(features = []) {
+  const groups = new Map()
+  for (const feature of features) {
+    const coordinates = feature.geometry?.coordinates
+    if (!coordinates || !Number.isFinite(coordinates[0]) || !Number.isFinite(coordinates[1]) || Math.abs(coordinates[0]) > 180 || Math.abs(coordinates[1]) > 90) continue
+    const key = feature.properties.grid_id || `${coordinates}:${feature.properties.timestamp}`
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push(feature)
+  }
+  return [...groups.values()].map(group => {
+    group.sort((a, b) => b.properties.timestamp - a.properties.timestamp)
+    return { main: group[0], trail: group.slice(1, 6) }
+  })
+}
+
+export function observationRange(bounds, percent, windowSize, nowSeconds) {
+  const end = Math.floor(percent === 100 ? nowSeconds : bounds.min + (bounds.max - bounds.min) * percent / 100)
+  const hours = Number.parseInt(windowSize, 10)
+  return { min: windowSize === 'all' ? 0 : end - hours * 3600, max: end }
+}
+
+export function validateFRPRange(filters) {
+  if (!Number.isFinite(filters.minFrp) || !Number.isFinite(filters.maxFrp) || filters.minFrp < 0 || filters.maxFrp < 0) return 'La potencia FRP debe ser un número mayor o igual a cero.'
+  if (filters.maxFrp > 0 && filters.minFrp > filters.maxFrp) return 'El FRP mínimo no puede superar al máximo.'
+  return null
 }

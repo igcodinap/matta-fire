@@ -6,7 +6,9 @@ import QuemasPanel from './QuemasPanel'
 import FilterPanel from './FilterPanel'
 import TrustNotice from './TrustNotice'
 import SavedPlacesPanel from './SavedPlacesPanel'
-import { filterFires } from './fireUtils'
+import { filterFires, groupFires, validateFRPRange } from './fireUtils'
+import { useSavedPlaces } from './useSavedPlaces'
+import { useFireFeed } from './useFireFeed'
 import './App.css'
 
 // Check if mobile on initial render
@@ -18,22 +20,22 @@ const Map = lazy(() => import('./Map'))
 // Map legend — lightweight, rendered over the map
 const MapLegend = () => (
   <div className="map-legend">
-    <div className="map-legend-title">Focos de incendio</div>
+    <div className="map-legend-title">Actividad satelital por cuadrícula</div>
     <div className="map-legend-item">
       <span className="map-legend-dot" style={{ backgroundColor: '#dc2626' }} />
-      <span>Grave</span>
+      <span>Muy alta</span>
     </div>
     <div className="map-legend-item">
       <span className="map-legend-dot" style={{ backgroundColor: '#f97316' }} />
-      <span>Importante</span>
+      <span>Alta</span>
     </div>
     <div className="map-legend-item">
       <span className="map-legend-dot" style={{ backgroundColor: '#eab308' }} />
-      <span>Moderado</span>
+      <span>Moderada</span>
     </div>
     <div className="map-legend-item">
       <span className="map-legend-dot" style={{ backgroundColor: '#22c55e' }} />
-      <span>Menor</span>
+      <span>Baja</span>
     </div>
   </div>
 )
@@ -84,7 +86,7 @@ function loadStoredFilters() {
 function getDataTimestamp(data) {
   const timestamp = data?.metadata?.fetched_at || data?.metadata?.last_updated
   const parsed = timestamp ? new Date(timestamp) : null
-  return parsed && !Number.isNaN(parsed.getTime()) ? parsed : new Date()
+  return parsed && !Number.isNaN(parsed.getTime()) && parsed.getUTCFullYear() > 1970 ? parsed : null
 }
 
 // Check if current time is in peak fire hours (Chilean time)
@@ -98,10 +100,6 @@ function isPeakFireHours() {
 
 function App() {
   // Use function form for state initialization
-  const [fires, setFires] = useState(() => null)
-  const [loading, setLoading] = useState(() => true)
-  const [error, setError] = useState(() => null)
-  const [lastUpdated, setLastUpdated] = useState(() => null)
   const [theme, setTheme] = useState(() => {
     if (typeof window !== 'undefined') {
       return localStorage.getItem('theme') || 'dark'
@@ -111,7 +109,6 @@ function App() {
   const [showHeatmap, setShowHeatmap] = useState(() => false)
   const [showClusters, setShowClusters] = useState(() => true)
   const [showVegetation, setShowVegetation] = useState(() => false)
-  const [wsConnected, setWsConnected] = useState(() => false)
   const [alerts, setAlerts] = useState(() => [])
   const [timeRange, setTimeRange] = useState(() => ({ min: 0, max: Infinity }))
   const [currentHour, setCurrentHour] = useState(() => new Date().getHours())
@@ -119,7 +116,6 @@ function App() {
   const [activeSidePanel, setActiveSidePanel] = useState(() => (isMobileDevice() ? null : 'risk'))
   const [regions, setRegions] = useState(() => ({}))
   const [filters, setFilters] = useState(() => loadStoredFilters())
-  const [savedPlaces, setSavedPlaces] = useState(() => [])
   const [showFilters, setShowFilters] = useState(() => false)
   const [showTrustNotice, setShowTrustNotice] = useState(() => false)
   const [showSavedPlaces, setShowSavedPlaces] = useState(() => false)
@@ -129,9 +125,13 @@ function App() {
   // Ticking clock for staleness display
   const [now, setNow] = useState(() => Date.now())
 
-  const wsRef = useRef(null)
-  const reconnectTimeoutRef = useRef(null)
-  const reconnectAttemptsRef = useRef(0)
+  const handlePlaceAlert = useCallback(alert => setAlerts(prev => [alert, ...prev.slice(0, 9)]), [])
+  const { fires, loading, error, wsConnected } = useFireFeed(handlePlaceAlert)
+  const [savedPlaces, setSavedPlaces, storageError] = useSavedPlaces(fires, handlePlaceAlert)
+  const lastUpdated = useMemo(() => fires ? getDataTimestamp(fires) : null, [fires])
+  const latestObservation = useMemo(() => Math.max(0, ...(fires?.features || []).map(f => f.properties.timestamp || 0)), [fires])
+  const [vegetationStatus, setVegetationStatus] = useState('loading')
+  const [vegetationAttempt, setVegetationAttempt] = useState(0)
 
   // Update current hour every minute for time-based risk indicators,
   // and tick the staleness clock every 30s so "hace X min" stays honest
@@ -156,6 +156,7 @@ function App() {
   }, [])
 
   const { min: timeMin, max: timeMax } = timeRange
+  const filterError = validateFRPRange(filters)
 
   // Client-side filtering combining all filters.
   // Everything the user sees (map, counts, indicators) derives from THIS set,
@@ -186,7 +187,7 @@ function App() {
     let chileFiresCount = 0
 
     if (filteredFires?.features) {
-      filteredFires.features.forEach(f => {
+      groupFires(filteredFires.features).forEach(({ main: f }) => {
         const props = f.properties
         if (getFireCountry(props) !== 'Chile') return
 
@@ -217,7 +218,7 @@ function App() {
 
     if (riskIndicators.peakHours) {
       return {
-        label: 'Horario critico',
+        label: 'Horario de tarde',
         detail: '13:00-19:00 hrs',
         tone: 'warning'
       }
@@ -225,7 +226,7 @@ function App() {
 
     return {
       label: 'Vigilancia',
-      detail: 'Sin alerta activa',
+      detail: 'Grupos observados',
       tone: 'stable'
     }
   }, [riskIndicators])
@@ -236,104 +237,9 @@ function App() {
     return count === 1 ? `1 de ${total} relevante` : `${count} de ${total} relevantes`
   }, [riskIndicators.majorFiresCount, riskIndicators.chileFiresCount])
 
-  useEffect(() => {
-    if (!isMobile && activeSidePanel === null) {
-      setActiveSidePanel('risk')
-    }
-  }, [isMobile, activeSidePanel])
-
   const toggleSidePanel = useCallback((panel) => {
     setActiveSidePanel(prev => (prev === panel ? null : panel))
   }, [])
-
-  // WebSocket connection with exponential backoff reconnect
-  const connectWebSocket = useCallback(() => {
-    // Use secure WebSocket in production, regular in development
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const host = window.location.host // includes port if non-standard
-    const wsUrl = `${protocol}//${host}/ws`
-    console.log('Connecting to WebSocket:', wsUrl)
-
-    const ws = new WebSocket(wsUrl)
-
-    ws.onopen = () => {
-      console.log('WebSocket connected')
-      reconnectAttemptsRef.current = 0
-      setWsConnected(true)
-    }
-
-    ws.onmessage = (event) => {
-      const message = JSON.parse(event.data)
-
-      if (message.type === 'update') {
-        setFires(message.payload)
-        setLastUpdated(getDataTimestamp(message.payload))
-        setLoading(false)
-      } else if (message.type === 'alert') {
-        const alert = message.payload
-        setAlerts(prev => [alert, ...prev.slice(0, 9)])
-
-        // Browser notification
-        if ('Notification' in window && Notification.permission === 'granted') {
-          new Notification('Alerta de Incendio', {
-            body: alert.message,
-            icon: '/fire-icon.png',
-            tag: 'fire-alert'
-          })
-        }
-      }
-    }
-
-    ws.onclose = () => {
-      console.log('WebSocket disconnected')
-      setWsConnected(false)
-      // Backoff: 3s, 6s, 12s, 24s, capped at 30s
-      const attempt = reconnectAttemptsRef.current++
-      const delay = Math.min(3000 * Math.pow(2, attempt), 30000)
-      reconnectTimeoutRef.current = setTimeout(connectWebSocket, delay)
-    }
-
-    ws.onerror = (err) => {
-      console.error('WebSocket error:', err)
-      ws.close()
-    }
-
-    wsRef.current = ws
-  }, [])
-
-  useEffect(() => {
-    connectWebSocket()
-    return () => {
-      if (wsRef.current) wsRef.current.close()
-      if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current)
-    }
-  }, [connectWebSocket])
-
-  // Fallback HTTP fetch
-  const fetchFires = async () => {
-    try {
-      setLoading(true)
-      const response = await fetch('/api/fires')
-      if (!response.ok) throw new Error(`HTTP error: ${response.status}`)
-      const data = await response.json()
-      setFires(data)
-      setLastUpdated(getDataTimestamp(data))
-      setError(null)
-    } catch (err) {
-      console.error('Error fetching fire data:', err)
-      setError(err.message)
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  // Initial fetch if WebSocket fails
-  useEffect(() => {
-    const timeout = setTimeout(() => {
-      if (!fires) fetchFires()
-    }, 2000)
-    return () => clearTimeout(timeout)
-  }, [fires])
 
   // Fetch regions once
   useEffect(() => {
@@ -354,23 +260,6 @@ function App() {
     localStorage.setItem('matta.filters.v1', JSON.stringify(filters))
   }, [filters])
 
-  // Load saved places from localStorage
-  useEffect(() => {
-    const saved = localStorage.getItem('matta.savedPlaces.v1')
-    if (saved) {
-      try {
-        setSavedPlaces(JSON.parse(saved))
-      } catch (e) {
-        console.error('Failed to parse saved places:', e)
-      }
-    }
-  }, [])
-
-  // Save places to localStorage when changed
-  useEffect(() => {
-    localStorage.setItem('matta.savedPlaces.v1', JSON.stringify(savedPlaces))
-  }, [savedPlaces])
-
   const toggleTheme = useCallback(() => {
     setTheme(prev => {
       const newTheme = prev === 'dark' ? 'light' : 'dark'
@@ -381,10 +270,6 @@ function App() {
 
   const dismissAlert = useCallback((index) => {
     setAlerts(prev => prev.filter((_, i) => i !== index))
-  }, [])
-
-  const handlePlaceAlert = useCallback((alert) => {
-    setAlerts(prev => [alert, ...prev.slice(0, 9)])
   }, [])
 
   // Data freshness — the single most important trust signal in this app
@@ -409,12 +294,12 @@ function App() {
     if (error) return `Error: ${error}`
     if (fires?.features) {
       const chileCount = riskIndicators.chileFiresCount
-      const time = lastUpdated?.toLocaleTimeString('es-CL') || ''
+      const time = lastUpdated?.toLocaleTimeString('es-CL') || 'pendiente'
       const age = dataAgeMinutes !== null ? ` (${formatDataAge(dataAgeMinutes)})` : ''
-      return `${chileCount} focos en Chile · Actualizado ${time}${age}`
+      return `${filteredFires?.features.length || 0} detecciones · ${groupFires(filteredFires?.features).length} grupos de cuadrícula · Consulta ${time}${age} · Última observación ${latestObservation ? formatDataAge(Math.floor((now / 1000 - latestObservation) / 60)) : 'sin datos'}`
     }
     return 'Sin datos'
-  }, [loading, fires, error, lastUpdated, riskIndicators, dataAgeMinutes, formatDataAge])
+  }, [loading, fires, error, lastUpdated, riskIndicators, dataAgeMinutes, formatDataAge, filteredFires, latestObservation, now])
 
   // Saved-place map picking flow
   const handleStartPlacePick = useCallback(() => {
@@ -428,7 +313,7 @@ function App() {
   }, [pickingPlace])
 
   const buildExportParams = useCallback((format) => {
-    const params = new URLSearchParams({ format })
+    const params = new URLSearchParams({ format, days: '2' })
     if (filters.chileOnly) params.set('chile_only', 'true')
     if (filters.source !== 'all') params.set('source', filters.source)
     if (filters.confidence !== 'all') params.set('confidence', filters.confidence)
@@ -449,7 +334,7 @@ function App() {
           <h1>Monitor de Incendios{!isMobile && ' - Chile'}</h1>
           <div className="status-badges">
             <span className={`status-badge ${wsConnected ? 'connected' : 'disconnected'}`}>
-              {wsConnected ? 'En vivo' : 'Reconectando...'}
+              {wsConnected ? 'Conectado' : 'Sin conexión en vivo · consulta HTTP'}
             </span>
           </div>
         </div>
@@ -465,6 +350,7 @@ function App() {
             </button>
             <button
               className="toggle-btn export-btn"
+              disabled={Boolean(filterError)}
               onClick={() => {
                 window.open(`/api/export?${buildExportParams('csv').toString()}`, '_blank')
               }}
@@ -474,6 +360,7 @@ function App() {
             </button>
             <button
               className="toggle-btn export-btn"
+              disabled={Boolean(filterError)}
               onClick={() => {
                 window.open(`/api/export?${buildExportParams('geojson').toString()}`, '_blank')
               }}
@@ -504,7 +391,7 @@ function App() {
             </button>
             <button
               className={`toggle-btn ${showVegetation ? 'active' : ''}`}
-              onClick={() => setShowVegetation(!showVegetation)}
+              onClick={() => { setVegetationStatus('loading'); setShowVegetation(!showVegetation) }}
               title="Muestra zonas con vegetacion que pueden arder"
             >
               {isMobile ? 'Vegetac.' : 'Vegetacion'}
@@ -523,6 +410,9 @@ function App() {
         </div>
       </header>
 
+      {fires?.metadata?.partial && <div role="status" className="risk-banner">NASA FIRMS: algunas fuentes no están disponibles. Se conservan sus observaciones recientes.</div>}
+      {filterError && <div role="alert" className="risk-banner">{filterError} Corrija los filtros para exportar.</div>}
+      {storageError && <div role="alert" className="risk-banner">{storageError}</div>}
       {/* Alerts */}
       {alerts.length > 0 && (
         <div className="alerts-container" role="log" aria-live="polite" aria-label="Alertas de incendio">
@@ -556,11 +446,11 @@ function App() {
         <div className="risk-banner peak-hours">
           <span className="risk-icon">⚠️</span>
           <div className="risk-content">
-            <strong>HORARIO DE MAYOR RIESGO</strong>
-            <span>Entre las 13:00 y 19:00 hrs ocurren la mayoria de los incendios forestales</span>
+            <strong>REFERENCIA HORARIA</strong>
+            <span>Referencia horaria general (13:00–19:00); no es una predicción de incendio.</span>
           </div>
           {riskIndicators.majorFiresCount > 0 && (
-            <span className="risk-stat">{relevantFiresLabel} activos</span>
+            <span className="risk-stat">{relevantFiresLabel} grupos</span>
           )}
         </div>
       )}
@@ -571,8 +461,6 @@ function App() {
             <SavedPlacesPanel
               places={savedPlaces}
               setPlaces={setSavedPlaces}
-              fires={fires}
-              onPlaceAlert={handlePlaceAlert}
               draftCoords={placeDraft}
               pickingPlace={pickingPlace}
               onStartPlacePick={handleStartPlacePick}
@@ -584,6 +472,7 @@ function App() {
           {fires && (
             <TimeSlider
               fires={fires}
+              now={now}
               onTimeRangeChange={setTimeRange}
             />
           )}
@@ -611,8 +500,15 @@ function App() {
                 savedPlaces={savedPlaces}
                 onMapClick={handleMapClick}
                 pickingPlace={pickingPlace}
+                vegetationAttempt={vegetationAttempt}
+                onVegetationStatus={setVegetationStatus}
               />
             </Suspense>
+            {showVegetation && <div className="layer-status" role="status">
+              ESA WorldCover 2020 · Cobertura del suelo, no humedad ni combustible actual.
+              {vegetationStatus === 'loading' && <span> Cargando capa…</span>}
+              {vegetationStatus === 'error' && <span> La capa no se pudo cargar por completo. <button onClick={() => { setVegetationStatus('loading'); setVegetationAttempt(n => n + 1) }}>Reintentar</button></span>}
+            </div>}
             {showHeatmap ? <HeatLegend /> : <MapLegend />}
           </div>
         </div>
