@@ -403,6 +403,9 @@ function App() {
             >
               Agrupar
             </button>
+            <a className="header-link" href="/research/" title="Análisis de datos detrás del monitor">
+              {isMobile ? 'Investig.' : 'Investigación'}
+            </a>
             <button className="theme-btn" onClick={toggleTheme} title="Cambiar tema claro/oscuro">
               {theme === 'dark' ? '☀️' : '🌙'}
             </button>
@@ -556,6 +559,9 @@ function App() {
 
       <footer className="app-footer">
         <span className="footer-message">Fuerza Chile 🇨🇱</span>
+        <a className="footer-link" href="/research/eda-inicial/">
+          Nuevo: análisis de 40 temporadas de incendios CONAF &rarr;
+        </a>
       </footer>
     </div>
   )

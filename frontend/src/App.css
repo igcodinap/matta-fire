@@ -136,6 +136,25 @@ html, body, #root {
   color: white;
 }
 
+/* Navigation link that sits with the toggle buttons and looks like them. */
+.header-controls .header-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 12px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  color: var(--accent);
+  font-size: 0.8rem;
+  line-height: normal;
+  text-decoration: none;
+  transition: all 0.2s;
+}
+
+.header-controls .header-link:hover {
+  background: var(--accent);
+  color: white;
+}
+
 .theme-btn {
   font-size: 1.1rem !important;
   padding: 4px 8px !important;
@@ -1705,9 +1724,11 @@ html, body, #root {
   background: linear-gradient(135deg, var(--bg-secondary) 0%, var(--bg-primary) 100%);
   border-top: 1px solid var(--accent);
   display: flex;
+  flex-wrap: wrap;
   justify-content: center;
   align-items: center;
-  gap: 20px;
+  gap: 4px 20px;
+  text-align: center;
   z-index: 1000;
 }
 
@@ -1715,6 +1736,17 @@ html, body, #root {
   color: var(--text-primary);
   font-size: 0.9rem;
   font-weight: 500;
+}
+
+.footer-link {
+  color: var(--accent);
+  font-size: 0.85rem;
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.footer-link:hover {
+  text-decoration: underline;
 }
 
 /* =============================================================================

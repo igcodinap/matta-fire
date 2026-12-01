@@ -1,0 +1,18 @@
+{
+  "name": "matta-fire-cloudflare",
+  "private": true,
+  "description": "Cloudflare Worker + Container that serves Matta Fire at forestaleschile.org",
+  "type": "module",
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev",
+    "types": "wrangler types",
+    "check": "tsc --noEmit && node --test src/*.test.ts && wrangler deploy --dry-run",
+    "test": "node --test src/*.test.ts",
+    "logs": "wrangler tail"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "wrangler": "4.169.0"
+  }
+}

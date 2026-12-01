@@ -197,6 +197,34 @@ Las pruebas usan fixtures locales de proveedores y una secuencia numérica publi
 
 ---
 
+## Despliegue (Cloudflare)
+
+Producción corre en [Cloudflare Containers](https://developers.cloudflare.com/containers/) en `forestaleschile.org`. El `Dockerfile` de la raíz se ejecuta sin cambios como una sola instancia; un Worker en `cloudflare/` le reenvía todas las solicitudes (HTTP y WebSocket) y un cron cada 5 minutos la mantiene activa para que la ingesta de FIRMS no se detenga entre visitas. Requiere el plan Workers Paid y Docker en ejecución al desplegar.
+
+```bash
+cd cloudflare
+npm install
+npx wrangler secret put NASA_FIRMS_API_KEY   # solo la primera vez
+npm run check                                 # tipos, pruebas y despliegue en seco
+npm run deploy
+npm run logs                                  # registros en vivo
+```
+
+Para probar localmente con el contenedor: crear `cloudflare/.dev.vars` con `NASA_FIRMS_API_KEY=...` y ejecutar `npm run dev` (puerto 8787).
+
+
+### Investigación (`/research`)
+
+Los análisis publicados viven en `frontend/public/research/` y se sirven como páginas estáticas. Para publicar o actualizar uno desde su HTML generado:
+
+```bash
+python3 scripts/publish_research.py ruta/al/analisis.html eda-inicial   # queda en /research/eda-inicial/
+```
+
+El script agrega un enlace de vuelta a `/research/`. Si es un análisis nuevo, agréguelo también a `frontend/public/research/index.html` (una prueba del frontend verifica que cada página esté listada). Luego `npm run deploy` en `cloudflare/`.
+
+---
+
 ## Indicadores de Vigilancia
 
 ### Horario de Riesgo Elevado

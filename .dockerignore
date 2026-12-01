@@ -1,0 +1,18 @@
+# Keep the build context to what the Dockerfile copies. Host node_modules
+# (macOS binaries) must not overwrite the ones npm ci installs in the image.
+**/node_modules
+frontend/dist
+backend/server
+backend/wildfire-monitor
+backend/static
+.git
+.atl
+.qwen
+cloudflare
+# Secrets stay out of the build context. frontend/.env.local is kept on
+# purpose: Vite reads VITE_CARTO_BASEMAPS_API_KEY from it at build time, and
+# VITE_ values are public in the browser bundle anyway.
+**/.env
+**/*.env
+**/.env.*
+!frontend/.env.local

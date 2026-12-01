@@ -1,0 +1,53 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "matta-fire",
+	"main": "src/index.ts",
+	"compatibility_date": "2026-11-01",
+	"observability": {
+		"enabled": true
+	},
+	// The Go server (API, WebSocket hub, FIRMS poller and built frontend) runs
+	// unchanged from the repo Dockerfile as a single container instance. State
+	// is in memory, so every request goes to the same named instance (see
+	// src/index.ts, which also sets the instance size).
+	"containers": [
+		{
+			"class_name": "FireMonitor",
+			"scheduling_policy": "durable_object",
+			"images": {
+				"base": {
+					"dockerfile": "../Dockerfile",
+					"build_context": ".."
+				}
+			}
+		}
+	],
+	"durable_objects": {
+		"bindings": [
+			{
+				"class_name": "FireMonitor",
+				"name": "FIRE_MONITOR"
+			}
+		]
+	},
+	"exports": {
+		"FireMonitor": {
+			"type": "durable-object",
+			"storage": "sqlite"
+		}
+	},
+	// Keeps the container warm so the FIRMS poller keeps running between
+	// visitors, and restarts it if it exits.
+	"triggers": {
+		"crons": ["*/5 * * * *"]
+	},
+	// Set with: npx wrangler secret put NASA_FIRMS_API_KEY
+	"secrets": {
+		"required": ["NASA_FIRMS_API_KEY"]
+	},
+	// Cloudflare creates the DNS record and certificate for the custom domain.
+	"routes": [
+		{ "pattern": "forestaleschile.org", "custom_domain": true }
+	],
+	"workers_dev": true
+}

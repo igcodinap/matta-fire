@@ -1,7 +1,7 @@
 # =============================================================================
 # Stage 1: Build Frontend
 # =============================================================================
-FROM node:20-alpine AS frontend-builder
+FROM --platform=$BUILDPLATFORM node:20-alpine AS frontend-builder
 
 WORKDIR /app/frontend
 
@@ -20,7 +20,10 @@ RUN npm run build
 # =============================================================================
 # Stage 2: Build Backend
 # =============================================================================
-FROM golang:1.22-alpine AS backend-builder
+FROM --platform=$BUILDPLATFORM golang:1.22-alpine AS backend-builder
+
+ARG TARGETOS
+ARG TARGETARCH
 
 WORKDIR /app
 
@@ -37,7 +40,7 @@ RUN go mod download
 COPY backend/*.go ./
 
 # Build binary
-RUN CGO_ENABLED=0 GOOS=linux go build -o server .
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -o server .
 
 # =============================================================================
 # Stage 3: Final Image
@@ -55,7 +58,7 @@ COPY --from=backend-builder /app/server .
 # Copy frontend build to static directory
 COPY --from=frontend-builder /app/frontend/dist ./static
 
-# Expose port (Railway sets PORT env var)
+# Expose port (the platform may set the PORT env var)
 EXPOSE 8081
 
 # Run the server
