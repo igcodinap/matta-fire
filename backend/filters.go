@@ -126,6 +126,13 @@ func parseFireFilters(q url.Values) (*FiresInput, error) {
 		}
 		input.ChileOnly = v
 	}
+	if values, ok := q["exclude_known"]; ok {
+		v, err := strconv.ParseBool(values[0])
+		if err != nil {
+			return nil, fmt.Errorf("invalid exclude_known")
+		}
+		input.ExcludeKnown = v
+	}
 	return input, validateFilters(input)
 }
 

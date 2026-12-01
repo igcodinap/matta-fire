@@ -74,6 +74,15 @@ type Properties struct {
 	FirstSeen      string  `json:"first_seen"`      // When fire was first detected
 	Duration       string  `json:"duration"`        // Human-readable duration
 	MaxFRP         float64 `json:"max_frp"`         // Peak intensity recorded
+	// Known non-fire heat source in this ~1 km cell (see known_sources.go)
+	KnownSource          string `json:"known_source,omitempty"` // fuente_fija, punto_fijo, volcan, sin_vegetacion, mar
+	KnownSourceName      string `json:"known_source_name,omitempty"`
+	KnownSourceDays      int    `json:"known_source_days,omitempty"`
+	KnownSourceFirstYear int    `json:"known_source_first_year,omitempty"`
+	KnownSourceLastYear  int    `json:"known_source_last_year,omitempty"`
+	// Days with VIIRS heat in this cell over the last 10 days, set only when it
+	// looks like a permanent source (see recent_heat.go). Informational only.
+	RecentHeatDays int `json:"recent_heat_days,omitempty"`
 }
 
 // API Response types for Huma
@@ -94,6 +103,8 @@ type FiresInput struct {
 	FromTS     int64   `query:"from_ts" doc:"Minimum timestamp (Unix seconds)" default:"0"`
 	ToTS       int64   `query:"to_ts" doc:"Maximum timestamp (Unix seconds)" default:"0"`
 	ChileOnly  bool    `query:"chile_only" doc:"Filter to Chile only" default:"false"`
+	// Known heat sources (industry, volcanoes, desert, sea) are included unless excluded.
+	ExcludeKnown bool `query:"exclude_known" doc:"Leave out detections at known non-fire heat sources" default:"false"`
 }
 
 type HealthOutput struct {

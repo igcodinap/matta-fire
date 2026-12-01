@@ -18,13 +18,14 @@ function FilterPanel({ filters, setFilters, regions, sources, isMobile, isOpen, 
       region: 'all',
       minFrp: 0,
       maxFrp: 0,
-      chileOnly: true
+      chileOnly: true,
+      showKnownSources: true
     })
   }
 
   const hasActiveFilters = Object.entries(filters).some(([key, value]) => {
     if (key === 'minFrp' || key === 'maxFrp') return value > 0
-    if (key === 'chileOnly') return value !== true
+    if (key === 'chileOnly' || key === 'showKnownSources') return value !== true
     return value !== 'all'
   })
 
@@ -59,6 +60,19 @@ function FilterPanel({ filters, setFilters, regions, sources, isMobile, isOpen, 
               />
               Solo Chile
             </label>
+          </div>
+
+          {/* Known heat sources (industry, volcanoes): shown in grey by default */}
+          <div className="filter-group checkbox">
+            <label>
+              <input
+                type="checkbox"
+                checked={filters.showKnownSources !== false}
+                onChange={(e) => handleChange('showKnownSources', e.target.checked)}
+              />
+              Mostrar fuentes de calor conocidas
+            </label>
+            <span className="filter-hint">Industria, volcanes y desierto. Se ven en gris ◆ y no son incendios forestales.</span>
           </div>
 
           {/* Source */}

@@ -1,9 +1,10 @@
 import React, { useMemo, useEffect } from 'react'
-import { MapContainer, TileLayer, CircleMarker, Marker, Popup, useMap, GeoJSON, WMSTileLayer, Circle, useMapEvents } from 'react-leaflet'
+import { MapContainer, TileLayer, CircleMarker, Marker, Popup, useMap, GeoJSON, WMSTileLayer, Circle, useMapEvents, Pane } from 'react-leaflet'
 import MarkerClusterGroup from 'react-leaflet-cluster'
 import L from 'leaflet'
 import 'leaflet.heat'
-import { groupFires } from './fireUtils'
+import { formatAge, formatDetectionTime, groupFires, isKnownSource, knownSourceInfo } from './fireUtils'
+import KnownSourcePopupContent from './KnownSourcePopup'
 import { sanitizePlaces } from './useSavedPlaces'
 
 // Chile center coordinates
@@ -56,20 +57,6 @@ const getWindDirectionLabel = (degrees) => {
   return directions[index]
 }
 
-// Human-readable age of a unix timestamp (seconds)
-const formatAge = (timestamp) => {
-  if (!timestamp) return null
-  const seconds = Math.floor(Date.now() / 1000 - timestamp)
-  if (seconds < 0) return null
-  const minutes = Math.floor(seconds / 60)
-  if (minutes < 1) return 'ahora'
-  if (minutes < 60) return `hace ${minutes} min`
-  const hours = Math.floor(minutes / 60)
-  if (hours < 48) return `hace ${hours} h`
-  const days = Math.floor(hours / 24)
-  return `hace ${days} d`
-}
-
 // Older detections fade — a 30h-old pixel must not look like a live fire
 const getAgeOpacity = (timestamp) => {
   if (!timestamp) return 0.85
@@ -114,14 +101,6 @@ const getSeverityDescription = (severity) => {
   }
 }
 
-const formatDetectionTime = (timestamp) => {
-  if (!timestamp) return 'Desconocido'
-  const date = new Date(timestamp * 1000)
-  return date.toLocaleString('es-CL', {
-    day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'
-  })
-}
-
 // Heatmap Layer Component — now uses deduplicated fires
 function HeatmapLayer({ fires }) {
   const map = useMap()
@@ -159,6 +138,17 @@ function HeatmapLayer({ fires }) {
 
 // Severity ranking for cluster coloring
 const SEVERITY_RANK = { minor: 0, moderate: 1, significant: 2, major: 3 }
+
+// Known heat sources (industry, volcanoes, desert, sea): grey diamonds, a shape
+// no fire marker uses, so the difference does not depend on seeing colour.
+export const KNOWN_SOURCE_COLOR = '#9ca3af'
+
+const knownSourceIcon = L.divIcon({
+  html: '<div class="known-source-diamond"></div>',
+  iconSize: [14, 14],
+  iconAnchor: [7, 7],
+  className: 'known-source-marker',
+})
 
 // Chilean Regions GeoJSON (simplified but realistic boundaries)
 const CHILE_REGIONS = {
@@ -280,6 +270,12 @@ const FirePopupContent = ({ props, lat, lng }) => {
         <strong>Detectado:</strong> {formatDetectionTime(props.timestamp)} ({props.daynight === 'D' ? 'de dia' : 'de noche'})
         {ageLabel && <span className="fire-age"> · {ageLabel}</span>}
       </p>
+      {props.recent_heat_days > 0 && (
+        <p className="fire-recent-heat">
+          <strong>Calor repetido:</strong> los satélites vieron calor en esta cuadrícula en {props.recent_heat_days} de los últimos 10 días.
+          Puede ser una instalación industrial que aún no está en nuestra lista, o un incendio que lleva varios días.
+        </p>
+      )}
       {props.wind_available && (
         <div className="fire-wind-info">
           <p><strong>Viento regional de referencia:</strong> {props.wind_speed?.toFixed(0)} km/h desde el {getWindDirectionLabel(props.wind_direction)}.</p>
@@ -309,11 +305,14 @@ function MapClickHandler({ onMapClick }) {
 function Map({ fires, theme, showHeatmap, showClusters, showVegetation, savedPlaces, onMapClick, pickingPlace, vegetationAttempt, onVegetationStatus }) {
   const tileLayer = TILE_LAYERS[theme] || TILE_LAYERS.dark
 
-  const fireGroups = useMemo(() => groupFires(fires?.features), [fires])
+  const allGroups = useMemo(() => groupFires(fires?.features), [fires])
+  // Known heat sources are drawn apart from fires: grey, never clustered or heat-mapped
+  const fireGroups = useMemo(() => allGroups.filter(({ main }) => !isKnownSource(main.properties)), [allGroups])
+  const knownGroups = useMemo(() => allGroups.filter(({ main }) => isKnownSource(main.properties)), [allGroups])
 
   // Trail dots — past detection positions, rendered behind main markers
   const trailMarkers = useMemo(() => {
-    return fireGroups.flatMap(({ trail }) =>
+    return allGroups.flatMap(({ trail }) =>
       trail.map((feature, i) => {
         const [lng, lat] = feature.geometry.coordinates
         return (
@@ -321,7 +320,7 @@ function Map({ fires, theme, showHeatmap, showClusters, showVegetation, savedPla
             key={`trail-${feature.properties.grid_id || `${lat}-${lng}`}-${i}`}
             center={[lat, lng]}
             radius={2}
-            fillColor={getFillColor(feature.properties.severity)}
+            fillColor={isKnownSource(feature.properties) ? KNOWN_SOURCE_COLOR : getFillColor(feature.properties.severity)}
             fillOpacity={0.25}
             color="transparent"
             weight={0}
@@ -330,7 +329,29 @@ function Map({ fires, theme, showHeatmap, showClusters, showVegetation, savedPla
         )
       })
     )
-  }, [fireGroups])
+  }, [allGroups])
+
+  // Known heat sources: one grey diamond per cell, in a pane below the fire markers
+  const knownMarkers = useMemo(() => {
+    return knownGroups.map(({ main }) => {
+      const [lng, lat] = main.geometry.coordinates
+      const props = main.properties
+      const info = knownSourceInfo(props.known_source)
+      return (
+        <Marker
+          key={`known-${props.grid_id || `${lat}-${lng}-${props.timestamp}`}`}
+          position={[lat, lng]}
+          icon={knownSourceIcon}
+          pane="known-sources"
+          opacity={getAgeOpacity(props.timestamp)}
+          title={`${info.label}${props.known_source_name ? `: ${props.known_source_name}` : ''}. Probablemente no es un incendio forestal.`}
+        >
+          {/* The Pane context would otherwise put the popup under the fire markers */}
+          <Popup pane="popupPane"><KnownSourcePopupContent props={props} /></Popup>
+        </Marker>
+      )
+    })
+  }, [knownGroups])
 
   // Main fire markers — one per unique fire (CircleMarker for non-clustered mode)
   const markers = useMemo(() => {
@@ -418,6 +439,11 @@ function Map({ fires, theme, showHeatmap, showClusters, showVegetation, savedPla
 
       {/* Trail dots — always visible outside heatmap mode */}
       {!showHeatmap && trailMarkers}
+
+      {/* Known heat sources: grey diamonds under the fire markers */}
+      <Pane name="known-sources" style={{ zIndex: 390 }}>
+        {!showHeatmap && knownMarkers}
+      </Pane>
 
       {/* Fire markers — clustered or flat */}
       {!showHeatmap && showClusters && (

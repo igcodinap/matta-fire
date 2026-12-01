@@ -32,7 +32,10 @@ type FireRecord struct {
 	WindSpeed      float64   `json:"wind_speed"`
 	WindDirection  float64   `json:"wind_direction"`
 	Severity       string    `json:"severity"` // minor, moderate, significant, major
-	observedKeys   map[string]struct{}
+	// Kind of known non-fire heat source in this cell, if any (known_sources.go).
+	// Such groups are kept out of the major-fire list and the severity counts.
+	KnownSource  string `json:"known_source,omitempty"`
+	observedKeys map[string]struct{}
 }
 
 // FireHistory manages the 48h fire history with deduplication
@@ -117,6 +120,7 @@ func (h *FireHistory) AddDetection(lat, lon, frp float64, region, satellite, acq
 		WindSpeed:      windSpeed,
 		WindDirection:  windDir,
 		Severity:       calculateSeverity(1, frp, 0),
+		KnownSource:    knownSources[gridID].Kind,
 		observedKeys:   map[string]struct{}{observedKey: {}},
 	}
 	h.fires[gridID] = fire
@@ -228,11 +232,15 @@ func (h *FireHistory) GetStats() map[string]interface{} {
 		"minor": 0, "moderate": 0, "significant": 0, "major": 0,
 	}
 
-	var totalDetections int
+	var totalDetections, knownGroups int
 	var oldestFire *FireRecord
 
 	for _, fire := range h.fires {
-		stats[fire.Severity]++
+		if fire.KnownSource != "" {
+			knownGroups++ // industry, volcanoes, desert, sea: not ranked as fire activity
+		} else {
+			stats[fire.Severity]++
+		}
 		totalDetections += fire.DetectionCount
 		if oldestFire == nil || fire.FirstSeen.Before(oldestFire.FirstSeen) {
 			oldestFire = fire
@@ -240,11 +248,12 @@ func (h *FireHistory) GetStats() map[string]interface{} {
 	}
 
 	result := map[string]interface{}{
-		"total_unique_fires": len(h.fires), // Legacy field; values count grid groups, not incidents.
-		"total_grid_groups":  len(h.fires),
-		"retention_hours":    48,
-		"total_detections":   totalDetections,
-		"by_severity":        stats,
+		"total_unique_fires":  len(h.fires), // Legacy field; values count grid groups, not incidents.
+		"total_grid_groups":   len(h.fires),
+		"retention_hours":     48,
+		"total_detections":    totalDetections,
+		"by_severity":         stats,
+		"known_source_groups": knownGroups,
 	}
 
 	if oldestFire != nil {
@@ -261,7 +270,7 @@ func (h *FireHistory) GetMajorFires() []*FireRecord {
 
 	var major []*FireRecord
 	for _, fire := range h.fires {
-		if fire.Severity == "major" || fire.Severity == "significant" {
+		if fire.KnownSource == "" && (fire.Severity == "major" || fire.Severity == "significant") {
 			major = append(major, copyFireRecord(fire))
 		}
 	}

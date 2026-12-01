@@ -37,3 +37,6 @@ npm-debug.log*
 
 # Build
 build/
+
+# Python caches (scripts/)
+__pycache__/

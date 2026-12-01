@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { getFireAlertKey, haversineKm, isFireNearPlace } from './fireUtils'
+import { getFireAlertKey, haversineKm, isFireNearPlace, isKnownSource } from './fireUtils'
 
 export function validatePlace(value) {
   if (!value || typeof value.name !== 'string' || !value.name.trim()) return 'Escriba un nombre para el lugar.'
@@ -48,6 +48,8 @@ export function useSavedPlaces(fires, onAlert) {
   useEffect(() => {
     for (const fire of fires?.features || []) {
       if (fire.properties.country !== 'Chile') continue
+      // A refinery near a saved place would alert every day: known heat sources don't alert.
+      if (isKnownSource(fire.properties)) continue
       for (const place of places) {
         if (!place.notify || !isFireNearPlace(place, fire)) continue
         const key = getFireAlertKey(place, fire)

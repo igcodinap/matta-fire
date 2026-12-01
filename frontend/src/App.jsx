@@ -6,7 +6,7 @@ import QuemasPanel from './QuemasPanel'
 import FilterPanel from './FilterPanel'
 import TrustNotice from './TrustNotice'
 import SavedPlacesPanel from './SavedPlacesPanel'
-import { filterFires, groupFires, validateFRPRange } from './fireUtils'
+import { filterFires, groupFires, isKnownSource, isPeakFireHours, knownSourceInfo, validateFRPRange } from './fireUtils'
 import { useSavedPlaces } from './useSavedPlaces'
 import { useFireFeed } from './useFireFeed'
 import './App.css'
@@ -18,7 +18,7 @@ const isMobileDevice = () => window.innerWidth <= 768
 const Map = lazy(() => import('./Map'))
 
 // Map legend — lightweight, rendered over the map
-const MapLegend = () => (
+const MapLegend = ({ knownCount = 0, onExplainKnown }) => (
   <div className="map-legend">
     <div className="map-legend-title">Actividad satelital por cuadrícula</div>
     <div className="map-legend-item">
@@ -37,6 +37,18 @@ const MapLegend = () => (
       <span className="map-legend-dot" style={{ backgroundColor: '#22c55e' }} />
       <span>Baja</span>
     </div>
+    <div className="map-legend-item map-legend-known">
+      <span className="map-legend-diamond" aria-hidden="true" />
+      <span>
+        Fuente de calor conocida{knownCount > 0 && <strong> · {knownCount}</strong>}
+        <small>Industria, volcán o desierto: no es incendio</small>
+      </span>
+    </div>
+    {onExplainKnown && (
+      <button type="button" className="map-legend-explain" onClick={onExplainKnown}>
+        ¿Por qué hay puntos en gris?
+      </button>
+    )}
   </div>
 )
 
@@ -50,6 +62,9 @@ const HeatLegend = () => (
     </div>
     <div className="map-legend-item">
       <span>Colores mas intensos = mayor potencia (FRP)</span>
+    </div>
+    <div className="map-legend-item">
+      <span>No incluye fuentes de calor conocidas (industria, volcanes)</span>
     </div>
   </div>
 )
@@ -65,7 +80,9 @@ const defaultFilters = {
   region: 'all',
   minFrp: 0,
   maxFrp: 0,
-  chileOnly: true
+  chileOnly: true,
+  // Known heat sources (industry, volcanoes, desert) are shown in grey, never hidden by default
+  showKnownSources: true
 }
 
 function loadStoredFilters() {
@@ -87,15 +104,6 @@ function getDataTimestamp(data) {
   const timestamp = data?.metadata?.fetched_at || data?.metadata?.last_updated
   const parsed = timestamp ? new Date(timestamp) : null
   return parsed && !Number.isNaN(parsed.getTime()) && parsed.getUTCFullYear() > 1970 ? parsed : null
-}
-
-// Check if current time is in peak fire hours (Chilean time)
-function isPeakFireHours() {
-  const now = new Date()
-  // Get Chilean time (America/Santiago)
-  const chileanTime = new Date(now.toLocaleString('en-US', { timeZone: 'America/Santiago' }))
-  const hour = chileanTime.getHours()
-  return hour >= 13 && hour < 19 // 13:00 - 18:59
 }
 
 function App() {
@@ -185,11 +193,15 @@ function App() {
     let maxWindSpeed = 0
     let majorFiresCount = 0
     let chileFiresCount = 0
+    let knownDetections = 0
 
     if (filteredFires?.features) {
+      knownDetections = filteredFires.features.filter(f => isKnownSource(f.properties)).length
       groupFires(filteredFires.features).forEach(({ main: f }) => {
         const props = f.properties
         if (getFireCountry(props) !== 'Chile') return
+        // Industry, volcanoes, desert and sea are not fire activity
+        if (isKnownSource(props)) return
 
         chileFiresCount++
         if (props.wind_speed >= 20) hasHighWind = true
@@ -203,7 +215,8 @@ function App() {
       hasHighWind,
       maxWindSpeed,
       majorFiresCount,
-      chileFiresCount
+      chileFiresCount,
+      knownDetections
     }
   }, [filteredFires, currentHour])
 
@@ -218,8 +231,8 @@ function App() {
 
     if (riskIndicators.peakHours) {
       return {
-        label: 'Horario de tarde',
-        detail: '13:00-19:00 hrs',
+        label: 'Horario de mayor riesgo',
+        detail: '12:00-18:00 hrs',
         tone: 'warning'
       }
     }
@@ -239,6 +252,13 @@ function App() {
 
   const toggleSidePanel = useCallback((panel) => {
     setActiveSidePanel(prev => (prev === panel ? null : panel))
+  }, [])
+
+  // Legend "¿Por qué hay puntos en gris?": open the Info panel at its explanation
+  const [knownExplainRequest, setKnownExplainRequest] = useState(0)
+  const explainKnownSources = useCallback(() => {
+    setActiveSidePanel('info')
+    setKnownExplainRequest(n => n + 1)
   }, [])
 
   // Fetch regions once
@@ -296,7 +316,8 @@ function App() {
       const chileCount = riskIndicators.chileFiresCount
       const time = lastUpdated?.toLocaleTimeString('es-CL') || 'pendiente'
       const age = dataAgeMinutes !== null ? ` (${formatDataAge(dataAgeMinutes)})` : ''
-      return `${filteredFires?.features.length || 0} detecciones · ${groupFires(filteredFires?.features).length} grupos de cuadrícula · Consulta ${time}${age} · Última observación ${latestObservation ? formatDataAge(Math.floor((now / 1000 - latestObservation) / 60)) : 'sin datos'}`
+      const known = riskIndicators.knownDetections > 0 ? ` (${riskIndicators.knownDetections} en fuentes conocidas)` : ''
+      return `${filteredFires?.features.length || 0} detecciones${known} · ${groupFires(filteredFires?.features).length} grupos de cuadrícula · Consulta ${time}${age} · Última observación ${latestObservation ? formatDataAge(Math.floor((now / 1000 - latestObservation) / 60)) : 'sin datos'}`
     }
     return 'Sin datos'
   }, [loading, fires, error, lastUpdated, riskIndicators, dataAgeMinutes, formatDataAge, filteredFires, latestObservation, now])
@@ -315,6 +336,7 @@ function App() {
   const buildExportParams = useCallback((format) => {
     const params = new URLSearchParams({ format, days: '2' })
     if (filters.chileOnly) params.set('chile_only', 'true')
+    if (filters.showKnownSources === false) params.set('exclude_known', 'true')
     if (filters.source !== 'all') params.set('source', filters.source)
     if (filters.confidence !== 'all') params.set('confidence', filters.confidence)
     if (filters.intensity !== 'all') params.set('intensity', filters.intensity)
@@ -421,7 +443,9 @@ function App() {
         <div className="alerts-container" role="log" aria-live="polite" aria-label="Alertas de incendio">
           {alerts.map((alert, index) => (
             <div key={index} className="alert-item" role="alert">
-              <span className="alert-icon">🔥</span>
+              <span className="alert-icon" aria-hidden="true">
+                {isKnownSource(alert.feature?.properties) ? knownSourceInfo(alert.feature.properties.known_source).icon : '🔥'}
+              </span>
               <span className="alert-message">{alert.message}</span>
               <button className="alert-dismiss" onClick={() => dismissAlert(index)} aria-label="Descartar alerta">×</button>
             </div>
@@ -449,8 +473,8 @@ function App() {
         <div className="risk-banner peak-hours">
           <span className="risk-icon">⚠️</span>
           <div className="risk-content">
-            <strong>REFERENCIA HORARIA</strong>
-            <span>Referencia horaria general (13:00–19:00); no es una predicción de incendio.</span>
+            <strong>HORARIO DE MAYOR RIESGO (12:00–18:00)</strong>
+            <span>El 70% de los incendios de 200 ha o más empezó en este horario (CONAF 1985–2024), cuando el aire está más seco. No es una predicción de incendio.</span>
           </div>
           {riskIndicators.majorFiresCount > 0 && (
             <span className="risk-stat">{relevantFiresLabel} grupos</span>
@@ -512,7 +536,7 @@ function App() {
               {vegetationStatus === 'loading' && <span> Cargando capa…</span>}
               {vegetationStatus === 'error' && <span> La capa no se pudo cargar por completo. <button onClick={() => { setVegetationStatus('loading'); setVegetationAttempt(n => n + 1) }}>Reintentar</button></span>}
             </div>}
-            {showHeatmap ? <HeatLegend /> : <MapLegend />}
+            {showHeatmap ? <HeatLegend /> : <MapLegend knownCount={riskIndicators.knownDetections} onExplainKnown={explainKnownSources} />}
           </div>
         </div>
 
@@ -544,6 +568,7 @@ function App() {
           <InfoPanel
             collapsed={activeSidePanel !== 'info'}
             onToggle={() => toggleSidePanel('info')}
+            knownExplainRequest={knownExplainRequest}
           />
           <FWIPanel
             isMobile={isMobile}

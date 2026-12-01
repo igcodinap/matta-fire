@@ -14,6 +14,53 @@ function toRad(deg) {
   return deg * (Math.PI / 180)
 }
 
+// Known heat sources: places where satellites see heat that is not a forest fire.
+// The backend tags them from the research notebook's labels of 24 years of NASA
+// data (see /research/eda-inicial/#satelites). They stay on the map in grey.
+export const KNOWN_SOURCES_RESEARCH_URL = '/research/eda-inicial/#satelites'
+
+export const KNOWN_SOURCE_INFO = {
+  fuente_fija: {
+    icon: '🏭',
+    label: 'Fuente industrial conocida',
+    explanation: 'La NASA registra este lugar como una fuente fija de calor: una instalación industrial, como una fundición, una planta o una refinería.'
+  },
+  punto_fijo: {
+    icon: '📍',
+    label: 'Punto de calor repetido',
+    explanation: 'Los satélites vieron calor aquí en 50 días o más desde el año 2000. Un incendio forestal no arde tantos días en el mismo lugar: puede ser una instalación industrial.'
+  },
+  volcan: {
+    icon: '🌋',
+    label: 'Volcán',
+    explanation: 'Es un volcán activo: el calor del cráter o de la lava se ve desde el espacio.'
+  },
+  sin_vegetacion: {
+    icon: '🏜️',
+    label: 'Zona sin vegetación',
+    explanation: 'Aquí casi no hay pasto ni árboles que puedan quemarse. El calor probablemente viene de faenas mineras o industriales del desierto.'
+  },
+  mar: {
+    icon: '🚢',
+    label: 'Punto en el mar',
+    explanation: 'Está en el mar: puede ser un barco o una instalación en la costa.'
+  }
+}
+
+const UNKNOWN_KIND_INFO = {
+  icon: '🏭',
+  label: 'Fuente de calor conocida',
+  explanation: 'Los satélites ven calor en este lugar de forma habitual, y no por incendios forestales.'
+}
+
+export function knownSourceInfo(kind) {
+  return KNOWN_SOURCE_INFO[kind] || UNKNOWN_KIND_INFO
+}
+
+export function isKnownSource(properties) {
+  return Boolean(properties?.known_source)
+}
+
 // Filter fires by multiple criteria
 export function filterFires(features, filters, timeRange, metadata) {
   if (!features) return []
@@ -23,6 +70,11 @@ export function filterFires(features, filters, timeRange, metadata) {
 
     // Chile-only filter (default enabled)
     if (filters.chileOnly && p.country !== 'Chile') {
+      return false
+    }
+
+    // Known heat sources are shown (in grey) unless the user hides them
+    if (filters.showKnownSources === false && isKnownSource(p)) {
       return false
     }
 
@@ -136,4 +188,35 @@ export function validateFRPRange(filters) {
   if (!Number.isFinite(filters.minFrp) || !Number.isFinite(filters.maxFrp) || filters.minFrp < 0 || filters.maxFrp < 0) return 'La potencia FRP debe ser un número mayor o igual a cero.'
   if (filters.maxFrp > 0 && filters.minFrp > filters.maxFrp) return 'El FRP mínimo no puede superar al máximo.'
   return null
+}
+
+// Human-readable age of a unix timestamp (seconds)
+export function formatAge(timestamp) {
+  if (!timestamp) return null
+  const seconds = Math.floor(Date.now() / 1000 - timestamp)
+  if (seconds < 0) return null
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 1) return 'ahora'
+  if (minutes < 60) return `hace ${minutes} min`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 48) return `hace ${hours} h`
+  const days = Math.floor(hours / 24)
+  return `hace ${days} d`
+}
+
+export function formatDetectionTime(timestamp) {
+  if (!timestamp) return 'Desconocido'
+  const date = new Date(timestamp * 1000)
+  return date.toLocaleString('es-CL', {
+    day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'
+  })
+}
+
+// Check if current time is in peak fire hours (Chilean time). 70% of CONAF fires
+// of 200 ha or more (1985-2024) started between 12:00 and 17:59.
+export function isPeakFireHours(now = new Date()) {
+  // Get Chilean time (America/Santiago)
+  const chileanTime = new Date(now.toLocaleString('en-US', { timeZone: 'America/Santiago' }))
+  const hour = chileanTime.getHours()
+  return hour >= 12 && hour < 18 // 12:00 - 17:59
 }

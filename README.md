@@ -125,6 +125,7 @@ Reinicie `npm run dev` después de cambiar esta variable. Para producción, vuel
 - **Momento** - Dia, Noche
 - **Region** - Todas las regiones de Chile
 - **FRP** - Rango de potencia radiativa
+- **Fuentes de calor conocidas** - Mostrar u ocultar industria, volcanes, desierto y mar (por defecto se muestran, en gris)
 
 ### Interpretacion de Colores
 
@@ -136,8 +137,25 @@ Reinicie `npm run dev` después de cambiar esta variable. Para producción, vuel
 | Naranja | Alta |
 | Amarillo | Moderada |
 | Verde | Baja |
+| Rombo gris | Fuente de calor conocida: industria, volcán, desierto o mar (no se cuenta como incendio) |
 
 Los marcadores agrupan observaciones en cuadrículas de 0,01 grados (su ancho varía con la latitud). Los conteos de detecciones y de grupos se muestran por separado. El color combina número de observaciones, FRP máximo y tiempo entre ellas; no confirma que un incendio siga activo ni determina su magnitud física. La reproducción temporal filtra detecciones; no reconstruye el clima ni los indicadores históricos.
+
+### Fuentes de calor conocidas
+
+El satélite no distingue un incendio de una fundición o un volcán: el feed en tiempo real de NASA FIRMS no trae esa información. Por eso el monitor usa una lista de 1.567 celdas de ~1 km donde, entre noviembre de 2000 y junio de 2024, la mayoría de las detecciones no fueron incendios forestales: fundiciones y plantas, puntos de calor repetidos, volcanes, desierto sin vegetación y mar. El análisis está publicado en [/research/](https://forestaleschile.org/research/).
+
+Las detecciones en esas celdas se muestran como un rombo gris con su motivo; **no se ocultan**, porque un incendio real puede empezar al lado de una fábrica. Quedan fuera del ranking de actividad, de `/api/major-fires` y de las alertas de lugares guardados, pero la alerta de FRP alto sigue funcionando y dice que es una fuente conocida. Se pueden ocultar desde Filtros o con `exclude_known=true` en `/api/fires` y `/api/export`.
+
+Validación: con listas armadas solo con datos anteriores, en las temporadas 2021-22, 2022-23 y 2023-24 la lista reconoció entre el 90% y el 95% de las detecciones que no eran incendios, marcó entre el 0,3% y el 0,6% de las detecciones de vegetación, y ninguno de los 311 incendios grandes de CONAF de esas temporadas quedó con todas sus detecciones del primer día marcadas.
+
+La lista se regenera desde el repositorio de investigación (`langs-for-ai`) con:
+
+```bash
+python3 scripts/build_known_sources.py <langs-for-ai>/datos/limpios/focos.csv
+```
+
+**Calor repetido (regla en vivo).** La lista termina en junio de 2024 y aparecen faenas nuevas. Por eso el backend descarga cada 6 horas los últimos 10 días de VIIRS (Suomi NPP y NOAA-20) y marca las detecciones de celdas con calor en 6 o más de esos días. En 12 años de datos de esos satélites (2012-2024) eso pasó solo en el 0,6% de las celdas comunes (395 de 69.265; celdas con vegetación: probablemente incendios largos o quemas repetidas), mientras que las fuentes conocidas lo alcanzan en cerca de 4 de cada 10 de sus días con detecciones. Como los incendios reales también pueden hacerlo, la marca solo agrega una nota en el popup: no cambia colores, conteos ni alertas. El valor viaja como `recent_heat_days`.
 
 #### Riesgo Regional (basado en estadisticas CONAF 2002-2025)
 | Region | Nivel |
@@ -156,9 +174,9 @@ Los marcadores agrupan observaciones en cuadrículas de 0,01 grados (su ancho va
 
 | Endpoint | Metodo | Descripcion |
 |----------|--------|-------------|
-| `/api/fires` | GET | Detecciones en la ventana disponible, con filtros |
+| `/api/fires` | GET | Detecciones en la ventana disponible, con filtros (`exclude_known=true` quita las fuentes de calor conocidas) |
 | `/api/stats` | GET | Estadísticas de grupos de cuadrícula |
-| `/api/major-fires` | GET | Grupos con actividad heurística alta/muy alta |
+| `/api/major-fires` | GET | Grupos con actividad heurística alta/muy alta (sin fuentes de calor conocidas) |
 | `/api/regions` | GET | Lista de regiones de Chile |
 | `/api/wind` | GET | Datos de viento por coordenadas |
 | `/api/fwi` | GET | Indice de Clima de Fuego |
@@ -228,8 +246,14 @@ El script agrega un enlace de vuelta a `/research/`. Si es un análisis nuevo, a
 ## Indicadores de Vigilancia
 
 ### Horario de Riesgo Elevado
-- **Horario**: 13:00 - 19:00
-- Referencia horaria general; no estima la probabilidad de un incendio.
+- **Horario**: 12:00 - 18:00 (hora de Chile)
+- El 70,3% de los 2.133 incendios de 200 ha o más de CONAF (1985-2024) con hora de inicio empezó entre las 12:00 y las 17:59 (se excluyen 9 registrados a las 00:00 exactas, probablemente sin hora); el horario anterior (13:00-18:59) reunía el 66,2%. Las horas con más inicios son las 15 h (16,0%) y las 14 h (14,7%).
+- Es la hora más seca: en los 2 días previos a 489 incendios de 2019-2024 (clima ERA5 hora a hora), la humedad del aire cae de ~81% a las 6 h a ~39% a las 15 h.
+- La hora de inicio de CONAF puede ser la de detección o aviso. Es una referencia, no estima la probabilidad de un incendio.
+
+### Peligro meteorológico (FWI)
+- Las clases (5 / 12 / 21 / 38) son las del sistema canadiense. Con 1.930 incendios de 200 ha o más de CONAF (1985-2024, Valparaíso a La Araucanía), el panel explica qué ha significado cada clase: por ejemplo, los días "Muy alto" son uno de cada cinco días del año, pero en ellos empezó el 64% de esos incendios; los "Extremo" son el 1% de los días y el 20% de los incendios.
+- El FWI de esa comparación se calculó en un punto de referencia por región (la mediana de las coordenadas de sus incendios grandes de 2019-2024), no en las ciudades del panel. Se parecen en promedio, pero no siempre en los días extremos: en 10 veranos (2015-2024) Concepción tuvo 33 días con FWI de 38 o más y el punto del Biobío 108; en Valparaíso fueron 14 y 14, y en Santiago 45 y 38. Son asociaciones, no causas.
 
 ### Viento Alto
 - **Umbral informativo**: >=20 km/h en un punto regional de referencia próximo a grupos observados en Chile
@@ -245,6 +269,9 @@ wildfire-monitor/
 │   ├── main.go          # Servidor principal y endpoints
 │   ├── fwi.go           # Calculo del Fire Weather Index
 │   ├── history.go       # Historial y deduplicacion de incendios
+│   ├── known_sources.go # Fuentes de calor conocidas (industria, volcanes...)
+│   ├── known_sources_gen.go # Lista generada por scripts/build_known_sources.py
+│   ├── recent_heat.go   # Regla en vivo: calor repetido en los últimos 10 días
 │   ├── types.go         # Estructuras de datos
 │   └── go.mod
 ├── frontend/

@@ -186,22 +186,15 @@ func fetchFIRMSData() error {
 		sourceCounts[source.Name] = len(features)
 		allFeatures = append(allFeatures, features...)
 
-		// Check for high-FRP alerts (new fires in Chile only)
+		// Check for high-FRP alerts (new detections in Chile only). Known heat
+		// sources still alert, labelled as such: a real fire can start beside one.
 		for _, f := range features {
-			if f.Properties.Country != "Chile" {
+			key := GetObservationID(f.Properties.GridID, f.Properties.Satellite, f.Properties.AcqDate, f.Properties.AcqTime)
+			if previousFeatures[key] {
 				continue
 			}
-			key := GetObservationID(f.Properties.GridID, f.Properties.Satellite, f.Properties.AcqDate, f.Properties.AcqTime)
-			if !previousFeatures[key] && f.Properties.FRP >= 50 {
-				location := f.Properties.RegionName
-				if location == "" {
-					location = "Chile"
-				}
-				hub.BroadcastAlert(FireAlert{
-					Feature:   f,
-					AlertType: "high_frp",
-					Message:   fmt.Sprintf("Incendio de alta intensidad detectado en %s (FRP %.0f MW)", location, f.Properties.FRP),
-				})
+			if alert, ok := highFRPAlert(f); ok {
+				hub.BroadcastAlert(alert)
 			}
 		}
 	}
@@ -217,6 +210,7 @@ func fetchFIRMSData() error {
 	for i := range allFeatures {
 		applyHistory(&allFeatures[i], fireHistory)
 	}
+	recentHeat.Tag(allFeatures, time.Now())
 	// Build metadata
 	sources := make([]string, 0, len(sourceCounts))
 	for s := range sourceCounts {
@@ -401,7 +395,7 @@ func parseRecord(record []string, colIndex map[string]int, sourceName string) (F
 	// Initial group values; the retained snapshot supplies final group statistics.
 	fireRecord := &FireRecord{GridID: GetGridID(lat, lon), DetectionCount: 1, Severity: calculateSeverity(1, frp, 0), FirstSeen: observedAt, LastSeen: observedAt, MaxFRP: frp}
 
-	return Feature{
+	feature := Feature{
 		Type: "Feature",
 		Geometry: Geometry{
 			Type:        "Point",
@@ -443,7 +437,9 @@ func parseRecord(record []string, colIndex map[string]int, sourceName string) (F
 			Duration:       fireRecord.DurationString(),
 			MaxFRP:         fireRecord.MaxFRP,
 		},
-	}, nil
+	}
+	tagKnownSource(&feature.Properties)
+	return feature, nil
 }
 
 // parseFIRMSTime interprets FIRMS acq_date and acq_time as UTC and returns Unix timestamp and ObservedAt time.
@@ -653,6 +649,10 @@ func filterFeatures(features []Feature, input *FiresInput) []Feature {
 			continue
 		}
 
+		if input.ExcludeKnown && f.Properties.KnownSource != "" {
+			continue
+		}
+
 		result = append(result, f)
 	}
 
@@ -692,6 +692,9 @@ func startBackgroundWorker(ctx context.Context) {
 	if err := fetchFIRMSData(); err != nil {
 		log.Printf("Initial fetch failed: %v", err)
 	}
+
+	// Ten days of VIIRS history for the repeated-heat mark; refreshed every 6 h.
+	go startRecentHeatWorker(ctx)
 
 	fireTicker := time.NewTicker(1 * time.Minute)
 	windTicker := time.NewTicker(1 * time.Hour)    // Wind updates hourly
@@ -866,7 +869,7 @@ func exportHandler(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Disposition", "attachment; filename=fires.csv")
 
 		writer := csv.NewWriter(w)
-		writer.Write([]string{"latitude", "longitude", "observed_at", "fetched_at", "brightness", "frp", "confidence", "acq_date", "acq_time", "satellite", "daynight", "country", "region", "region_name", "intensity", "severity", "detection_count", "max_frp", "wind_speed", "wind_direction", "source_notice", "wind_available", "wind_location", "wind_distance_km", "wind_observed_at", "wind_context"})
+		writer.Write([]string{"latitude", "longitude", "observed_at", "fetched_at", "brightness", "frp", "confidence", "acq_date", "acq_time", "satellite", "daynight", "country", "region", "region_name", "intensity", "severity", "detection_count", "max_frp", "wind_speed", "wind_direction", "source_notice", "wind_available", "wind_location", "wind_distance_km", "wind_observed_at", "wind_context", "known_source", "known_source_name", "recent_heat_days"})
 
 		for _, f := range filtered {
 			p := f.Properties
@@ -910,6 +913,7 @@ func exportHandler(w http.ResponseWriter, r *http.Request) {
 				windDirection,
 				sourceNotice,
 				strconv.FormatBool(p.WindAvailable), p.WindLocation, windDistance, windAt, "current regional reference; not observation-time wind or spread prediction",
+				p.KnownSource, p.KnownSourceName, strconv.Itoa(p.RecentHeatDays),
 			})
 		}
 		writer.Flush()

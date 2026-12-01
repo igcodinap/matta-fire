@@ -1,8 +1,18 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { KNOWN_SOURCES_RESEARCH_URL } from './fireUtils'
 
-function InfoPanel({ collapsed: controlledCollapsed, onToggle }) {
+function InfoPanel({ collapsed: controlledCollapsed, onToggle, knownExplainRequest = 0 }) {
   const [internalCollapsed, setInternalCollapsed] = useState(false)
   const collapsed = controlledCollapsed ?? internalCollapsed
+  const knownSection = useRef(null)
+
+  // The map legend asks to explain the grey points: bring that section into view
+  useEffect(() => {
+    if (knownExplainRequest > 0 && !collapsed) {
+      knownSection.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+      knownSection.current?.focus?.({ preventScroll: true })
+    }
+  }, [knownExplainRequest, collapsed])
 
   const handleToggle = () => {
     if (onToggle) {
@@ -68,6 +78,35 @@ function InfoPanel({ collapsed: controlledCollapsed, onToggle }) {
             <li>Avise a sus vecinos</li>
             <li>Si esta en su casa, cierre puertas y ventanas</li>
           </ul>
+        </section>
+
+        {/* Not every point is a fire: known heat sources (research: /research/eda-inicial/) */}
+        <section className="info-section known-sources-section" id="fuentes-conocidas" ref={knownSection} tabIndex={-1}>
+          <h4>¿Todos los puntos del mapa son incendios?</h4>
+          <p>
+            No. Los satélites detectan <strong>calor</strong>, no fuego. Entre 2000 y 2024, al menos
+            <strong> 1 de cada 4</strong> detecciones sobre Chile no vino de un incendio forestal, sino de:
+          </p>
+          <ul className="known-source-list">
+            <li><span aria-hidden="true">🏭</span> <strong>Industria:</strong> fundiciones de cobre, plantas y refinerías. Seis fundiciones suman el 70% de las detecciones industriales.</li>
+            <li><span aria-hidden="true">🌋</span> <strong>Volcanes</strong> activos, como el Villarrica o el Nevados de Chillán.</li>
+            <li><span aria-hidden="true">🏜️</span> <strong>Desierto:</strong> lugares sin vegetación que pueda quemarse; probablemente faenas mineras.</li>
+            <li><span aria-hidden="true">📍</span> <strong>Puntos repetidos:</strong> calor en el mismo lugar 50 días o más. Un incendio no arde tanto tiempo en un mismo sitio.</li>
+          </ul>
+          <p>
+            En el mapa se ven como un <span className="known-source-chip"><span className="map-legend-diamond" aria-hidden="true" /> rombo gris</span>.
+            No cuentan como incendios ni activan las alertas de sus lugares guardados, pero <strong>no los ocultamos</strong>:
+            un incendio real puede empezar al lado de una fábrica. Puede ocultarlos en Filtros.
+          </p>
+          <p>
+            En otoño (abril y mayo) hay muchas más detecciones que incendios: probablemente muchas son quemas agrícolas y
+            forestales. El satélite no puede distinguirlas de un incendio, y en otoño también hay incendios forestales, así que
+            se muestran como cualquier otra detección.
+          </p>
+          <p className="info-note">Si ve humo o fuego, llame al 132 aunque el punto esté en gris.</p>
+          <a href={KNOWN_SOURCES_RESEARCH_URL} className="info-link" target="_blank" rel="noopener noreferrer">
+            Cómo lo sabemos: 24 años de datos satelitales analizados →
+          </a>
         </section>
 
         {/* Prevention */}

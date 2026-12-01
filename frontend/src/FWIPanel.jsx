@@ -20,6 +20,28 @@ const getDangerSummary = (dangerClass) => {
   }
 }
 
+// What each class has meant: share of CONAF fires of 200 ha or more (1985-2024,
+// Valparaíso to La Araucanía) that started on days of that class, at one
+// reference point per region. Cutoffs are the same as GetDangerClass (5/12/21/38).
+export const getClassHistory = (dangerClass) => {
+  switch (dangerClass?.toLowerCase()) {
+    case 'extreme':
+    case 'extremo':
+      return 'Uno de cada cinco incendios de 200 ha o más (20%) empezó en días así, aunque son solo el 1% de los días del año: 20 veces lo normal. En verano, 7,5 veces lo normal de la temporada.'
+    case 'very high':
+    case 'muy alto':
+      return 'Casi dos de cada tres incendios de 200 ha o más (64%) empezaron en días así, aunque son uno de cada cinco días del año.'
+    case 'high':
+    case 'alto':
+      return 'El 13% de los incendios de 200 ha o más empezó en días así (18% de los días del año).'
+    case 'moderate':
+    case 'moderado':
+      return 'El 3% de los incendios de 200 ha o más empezó en días así (13% de los días del año).'
+    default:
+      return 'Menos del 1% de los incendios de 200 ha o más empezó en días así, aunque son la mitad de los días del año.'
+  }
+}
+
 const getDangerLabel = (dangerClass) => {
   switch (dangerClass?.toLowerCase()) {
     case 'extreme': return 'Extremo'
@@ -181,7 +203,7 @@ function FWIPanel({ isMobile, collapsed: controlledCollapsed, onToggle }) {
             </select>
           </div>
 
-          <p className="fwi-method-note">Estimación diaria FWI; no es una probabilidad de incendio ni una alerta oficial. Umbrales orientativos sin calibración local.</p>
+          <p className="fwi-method-note">Estimación diaria FWI; no es una probabilidad de incendio ni una alerta oficial. Sus clases están contrastadas con 40 años de incendios de CONAF.</p>
           <p className="fwi-method-note">{selectedData.valid_at ? `Válido: ${new Date(selectedData.valid_at).toLocaleString('es-CL', { timeZone: 'UTC' }) + ' UTC'}. ` : ''}Historia: {selectedData.history_days || 0} días; inicialización estimada.</p>
           {(selectedData.stale || Object.keys(fwiData || {}).length < 16) && <p role="status" className="fwi-method-note">Datos parciales o desactualizados. Se conserva la última estimación disponible. <button onClick={fetchFWI}>Reintentar</button></p>}
           {/* Main FWI Display */}
@@ -199,6 +221,17 @@ function FWIPanel({ isMobile, collapsed: controlledCollapsed, onToggle }) {
               />
             </div>
             <div className="fwi-summary">{getDangerSummary(selectedData.danger_class)}</div>
+          </div>
+
+          {/* What this class has meant in 40 years of CONAF fires (research: /research/eda-inicial/#clima) */}
+          <div className="fwi-history">
+            <span className="fwi-history-title">En 40 años de incendios</span>
+            <p>{getClassHistory(selectedData.danger_class)}</p>
+            <p className="fwi-history-note">
+              CONAF 1985–2024, regiones de Valparaíso a La Araucanía, con el índice calculado en un punto de referencia
+              por región (no en esta ciudad, así que la clase de hoy aquí puede no coincidir). Son asociaciones, no causas.{' '}
+              <a href="/research/eda-inicial/#clima" target="_blank" rel="noopener noreferrer">Ver el análisis</a>
+            </p>
           </div>
 
           {/* Weather conditions — plain language */}
