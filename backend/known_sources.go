@@ -1,7 +1,5 @@
 package main
 
-import "fmt"
-
 // =============================================================================
 // Known heat sources: places where satellites see heat that is not a forest fire
 // =============================================================================
@@ -15,7 +13,7 @@ import "fmt"
 //
 // Detections in these cells are labelled, never hidden: a real fire can start
 // next to a factory. They are left out of the severity ranking and of saved-place
-// alerts. The high-FRP alert still fires for them, with the label in the message.
+// alerts.
 
 // KnownSource describes one ~1 km cell of the known-sources mask.
 type KnownSource struct {
@@ -35,22 +33,6 @@ const (
 	KnownSea      = "mar"            // FIRMS offshore detection
 )
 
-var knownSourceLabels = map[string]string{
-	KnownIndustry: "una fuente industrial conocida",
-	KnownRepeated: "un punto de calor repetido",
-	KnownVolcano:  "un volcán",
-	KnownDesert:   "una zona sin vegetación",
-	KnownSea:      "un punto en el mar",
-}
-
-// knownSourceLabel is the plain-language name of a kind, for alert messages.
-func knownSourceLabel(kind string) string {
-	if label, ok := knownSourceLabels[kind]; ok {
-		return label
-	}
-	return "una fuente de calor conocida"
-}
-
 // tagKnownSource fills the known-source fields of a detection from its grid cell.
 func tagKnownSource(p *Properties) {
 	p.KnownSource, p.KnownSourceName = "", ""
@@ -64,26 +46,4 @@ func tagKnownSource(p *Properties) {
 	p.KnownSourceDays = source.Days
 	p.KnownSourceFirstYear = source.FirstYear
 	p.KnownSourceLastYear = source.LastYear
-}
-
-// highFRPAlert builds the alert for a new, intense detection in Chile, or reports
-// that the detection does not warrant one.
-func highFRPAlert(f Feature) (FireAlert, bool) {
-	p := f.Properties
-	if p.Country != "Chile" || p.FRP < 50 {
-		return FireAlert{}, false
-	}
-	location := p.RegionName
-	if location == "" {
-		location = "Chile"
-	}
-	message := fmt.Sprintf("Incendio de alta intensidad detectado en %s (FRP %.0f MW)", location, p.FRP)
-	if p.KnownSource != "" {
-		place := knownSourceLabel(p.KnownSource)
-		if p.KnownSourceName != "" {
-			place = p.KnownSourceName
-		}
-		message = fmt.Sprintf("Calor intenso en %s, %s (FRP %.0f MW). Es una fuente de calor conocida y probablemente no es un incendio forestal. Si ve humo o fuego cerca, llame al 132.", place, location, p.FRP)
-	}
-	return FireAlert{Feature: f, AlertType: "high_frp", Message: message}, true
 }

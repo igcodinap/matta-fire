@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-export function useFireFeed(onAlert) {
+// Live fire data: WebSocket updates with HTTP polling as a fallback. The server
+// no longer sends high-intensity alerts; saved-place alerts live in useSavedPlaces.
+export function useFireFeed() {
   const [fires, setFires] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
@@ -40,12 +42,6 @@ export function useFireFeed(onAlert) {
         try {
           const message = JSON.parse(event.data)
           if (message.type === 'update') { accept(message.payload); liveVersion++; lastLiveUpdate = Date.now() }
-          if (message.type === 'alert') {
-            onAlert(message.payload)
-            if ('Notification' in window && Notification.permission === 'granted') {
-              try { new Notification('Alerta de detección satelital', { body: message.payload.message, icon: '/fire-icon.png', tag: 'fire-alert' }) } catch { /* The in-app alert remains available. */ }
-            }
-          }
         } catch { if (!stopped) setError('Se recibió una actualización inválida. Reconectando.'); socket.close() }
       }
       socket.onclose = () => {
@@ -67,6 +63,6 @@ export function useFireFeed(onAlert) {
       request?.abort()
       if (socket) { socket.onclose = socket.onmessage = socket.onopen = socket.onerror = null; socket.close() }
     }
-  }, [onAlert])
+  }, [])
   return { fires, loading, error, wsConnected: connected, refresh: useCallback(() => retry.current(), []) }
 }

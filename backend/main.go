@@ -136,14 +136,9 @@ func fetchFIRMSData() error {
 	allFeatures := []Feature{}
 	failedSources := 0
 	sourceCounts := make(map[string]int)
-	previousFeatures := make(map[string]bool)
 
-	// Get previous fire IDs for alert comparison
+	// Previous observations stand in for a source that fails this round
 	oldData, _ := cache.Get()
-	for _, f := range oldData.Features {
-		key := GetObservationID(f.Properties.GridID, f.Properties.Satellite, f.Properties.AcqDate, f.Properties.AcqTime)
-		previousFeatures[key] = true
-	}
 
 	// FIRMS servers to try (primary and fallback)
 	firmsServers := []string{
@@ -185,18 +180,6 @@ func fetchFIRMSData() error {
 
 		sourceCounts[source.Name] = len(features)
 		allFeatures = append(allFeatures, features...)
-
-		// Check for high-FRP alerts (new detections in Chile only). Known heat
-		// sources still alert, labelled as such: a real fire can start beside one.
-		for _, f := range features {
-			key := GetObservationID(f.Properties.GridID, f.Properties.Satellite, f.Properties.AcqDate, f.Properties.AcqTime)
-			if previousFeatures[key] {
-				continue
-			}
-			if alert, ok := highFRPAlert(f); ok {
-				hub.BroadcastAlert(alert)
-			}
-		}
 	}
 
 	if len(sourceCounts) == 0 {

@@ -126,4 +126,3 @@ func (h *WSHub) publish(message WSMessage) {
 func (h *WSHub) BroadcastUpdate(data FeatureCollection) {
 	h.publish(WSMessage{Type: "update", Payload: data})
 }
-func (h *WSHub) BroadcastAlert(alert FireAlert) { h.publish(WSMessage{Type: "alert", Payload: alert}) }

@@ -6,7 +6,7 @@ import QuemasPanel from './QuemasPanel'
 import FilterPanel from './FilterPanel'
 import TrustNotice from './TrustNotice'
 import SavedPlacesPanel from './SavedPlacesPanel'
-import { filterFires, groupFires, isKnownSource, isPeakFireHours, knownSourceInfo, validateFRPRange } from './fireUtils'
+import { filterFires, groupFires, isKnownSource, isPeakFireHours, validateFRPRange } from './fireUtils'
 import { useSavedPlaces } from './useSavedPlaces'
 import { useFireFeed } from './useFireFeed'
 import './App.css'
@@ -134,7 +134,7 @@ function App() {
   const [now, setNow] = useState(() => Date.now())
 
   const handlePlaceAlert = useCallback(alert => setAlerts(prev => [alert, ...prev.slice(0, 9)]), [])
-  const { fires, loading, error, wsConnected } = useFireFeed(handlePlaceAlert)
+  const { fires, loading, error, wsConnected } = useFireFeed()
   const [savedPlaces, setSavedPlaces, storageError] = useSavedPlaces(fires, handlePlaceAlert)
   const lastUpdated = useMemo(() => fires ? getDataTimestamp(fires) : null, [fires])
   const latestObservation = useMemo(() => Math.max(0, ...(fires?.features || []).map(f => f.properties.timestamp || 0)), [fires])
@@ -443,9 +443,7 @@ function App() {
         <div className="alerts-container" role="log" aria-live="polite" aria-label="Alertas de incendio">
           {alerts.map((alert, index) => (
             <div key={index} className="alert-item" role="alert">
-              <span className="alert-icon" aria-hidden="true">
-                {isKnownSource(alert.feature?.properties) ? knownSourceInfo(alert.feature.properties.known_source).icon : '🔥'}
-              </span>
+              <span className="alert-icon" aria-hidden="true">🔥</span>
               <span className="alert-message">{alert.message}</span>
               <button className="alert-dismiss" onClick={() => dismissAlert(index)} aria-label="Descartar alerta">×</button>
             </div>

@@ -145,7 +145,7 @@ Los marcadores agrupan observaciones en cuadrículas de 0,01 grados (su ancho va
 
 El satélite no distingue un incendio de una fundición o un volcán: el feed en tiempo real de NASA FIRMS no trae esa información. Por eso el monitor usa una lista de 1.567 celdas de ~1 km donde, entre noviembre de 2000 y junio de 2024, la mayoría de las detecciones no fueron incendios forestales: fundiciones y plantas, puntos de calor repetidos, volcanes, desierto sin vegetación y mar. El análisis está publicado en [/research/](https://forestaleschile.org/research/).
 
-Las detecciones en esas celdas se muestran como un rombo gris con su motivo; **no se ocultan**, porque un incendio real puede empezar al lado de una fábrica. Quedan fuera del ranking de actividad, de `/api/major-fires` y de las alertas de lugares guardados, pero la alerta de FRP alto sigue funcionando y dice que es una fuente conocida. Se pueden ocultar desde Filtros o con `exclude_known=true` en `/api/fires` y `/api/export`.
+Las detecciones en esas celdas se muestran como un rombo gris con su motivo; **no se ocultan**, porque un incendio real puede empezar al lado de una fábrica. Quedan fuera del ranking de actividad, de `/api/major-fires` y de las alertas de lugares guardados. Se pueden ocultar desde Filtros o con `exclude_known=true` en `/api/fires` y `/api/export`.
 
 Validación: con listas armadas solo con datos anteriores, en las temporadas 2021-22, 2022-23 y 2023-24 la lista reconoció entre el 90% y el 95% de las detecciones que no eran incendios, marcó entre el 0,3% y el 0,6% de las detecciones de vegetación, y ninguno de los 311 incendios grandes de CONAF de esas temporadas quedó con todas sus detecciones del primer día marcadas.
 

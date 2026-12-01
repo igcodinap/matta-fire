@@ -92,31 +92,6 @@ func TestKnownSourcesStayOutOfMajorFiresAndSeverityCounts(t *testing.T) {
 	}
 }
 
-func TestHighFRPAlertKeepsKnownSourcesButSaysSo(t *testing.T) {
-	fire := Feature{Properties: Properties{Country: "Chile", RegionName: "Biobío", FRP: 80}}
-	alert, ok := highFRPAlert(fire)
-	if !ok || alert.AlertType != "high_frp" || alert.Message != "Incendio de alta intensidad detectado en Biobío (FRP 80 MW)" {
-		t.Fatalf("plain fire alert changed: %v %+v", ok, alert)
-	}
-	smelter := Feature{Properties: Properties{Country: "Chile", RegionName: "O'Higgins", FRP: 95, KnownSource: KnownIndustry, KnownSourceName: "Fundición Caletones"}}
-	alert, ok = highFRPAlert(smelter)
-	if !ok || !strings.Contains(alert.Message, "Fundición Caletones") || !strings.Contains(alert.Message, "fuente de calor conocida") || !strings.Contains(alert.Message, "132") {
-		t.Fatalf("known-source alert not labelled: %v %+v", ok, alert)
-	}
-	unnamed := Feature{Properties: Properties{Country: "Chile", FRP: 60, KnownSource: KnownVolcano}}
-	if alert, _ = highFRPAlert(unnamed); !strings.Contains(alert.Message, "un volcán, Chile") {
-		t.Fatalf("unnamed known source should use its kind: %q", alert.Message)
-	}
-	for _, quiet := range []Feature{
-		{Properties: Properties{Country: "Chile", FRP: 49.9}},
-		{Properties: Properties{Country: "Argentina", FRP: 300}},
-	} {
-		if _, ok := highFRPAlert(quiet); ok {
-			t.Fatalf("unexpected alert for %+v", quiet.Properties)
-		}
-	}
-}
-
 func TestExcludeKnownFilterAndExportColumns(t *testing.T) {
 	old := cache
 	defer func() { cache = old }()
@@ -274,6 +249,40 @@ func TestKnownSourcesMaskPinsResearchCells(t *testing.T) {
 	for _, key := range []string{"-36.75_-72.58", "-36.73_-72.47"} {
 		if got, ok := knownSources[key]; ok {
 			t.Errorf("%s is a forest-fire start cell but is labelled %+v", key, got)
+		}
+	}
+}
+
+// High-intensity alert banners were removed (2026-12-01): a fetch with intense
+// detections, ordinary or at a smelter, must only publish the data update.
+func TestFetchPublishesNoHighIntensityAlerts(t *testing.T) {
+	oldCache, oldHistory, oldFetch, oldHub := cache, fireHistory, fetchFromSourceFunc, hub
+	defer func() { cache, fireHistory, fetchFromSourceFunc, hub = oldCache, oldHistory, oldFetch, oldHub }()
+	withKnownSources(t, map[string]KnownSource{"-22.32_-68.88": {Kind: KnownIndustry, Name: "Fundición Chuquicamata"}})
+	cache = &FireCache{}
+	fireHistory = &FireHistory{fires: make(map[string]*FireRecord)}
+	hub = newWSHub()
+	t.Setenv("NASA_FIRMS_API_KEY", "fixture")
+	now := time.Now().Add(-time.Minute).Unix()
+	fire := testFeature("", "Chile", "X", "extreme", "VIIRS NOAA-20", "h", "D", now, 300)
+	fire.Properties.Latitude, fire.Properties.Longitude = -40.98, -73.51
+	smelter := testFeature("", "Chile", "II", "high", "VIIRS NOAA-20", "h", "D", now, 57)
+	smelter.Properties.Latitude, smelter.Properties.Longitude = -22.32, -68.88
+	fetchFromSourceFunc = func(_ string, source string) ([]Feature, error) {
+		if source == "VIIRS NOAA-20" {
+			return []Feature{fire, smelter}, nil
+		}
+		return []Feature{}, nil
+	}
+	if err := fetchFIRMSData(); err != nil {
+		t.Fatal(err)
+	}
+	if len(hub.broadcast) == 0 {
+		t.Fatal("the data update was not published")
+	}
+	for len(hub.broadcast) > 0 {
+		if message := <-hub.broadcast; message.Type != "update" {
+			t.Fatalf("unexpected %q message published", message.Type)
 		}
 	}
 }

@@ -135,14 +135,8 @@ type ExportOutput struct {
 
 // WebSocket message types
 type WSMessage struct {
-	Type    string      `json:"type"` // update, alert, ping
+	Type    string      `json:"type"` // update, ping
 	Payload interface{} `json:"payload"`
-}
-
-type FireAlert struct {
-	Feature   Feature `json:"feature"`
-	AlertType string  `json:"alert_type"` // high_frp, new_fire
-	Message   string  `json:"message"`
 }
 
 // Chilean regions for filtering (with realistic polygon boundaries from OSM data)
