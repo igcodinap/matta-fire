@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo, Suspense, lazy } from 'react'
+import AppHeader from './AppHeader'
 import TimeSlider from './TimeSlider'
 import FWIPanel from './FWIPanel'
 import InfoPanel from './InfoPanel'
@@ -6,97 +7,49 @@ import QuemasPanel from './QuemasPanel'
 import FilterPanel from './FilterPanel'
 import TrustNotice from './TrustNotice'
 import SavedPlacesPanel from './SavedPlacesPanel'
-import { filterFires, groupFires, isKnownSource, isPeakFireHours, validateFRPRange } from './fireUtils'
+import { LayersControl, MapLegend, MapNotice } from './MapOverlays'
+import Icon from './icons'
+import {
+  DEFAULT_FILTERS,
+  countActiveFilters,
+  exportUrl,
+  filterFires,
+  groupFires,
+  isKnownSource,
+  isPeakFireHours,
+  validateFRPRange
+} from './fireUtils'
 import { useSavedPlaces } from './useSavedPlaces'
 import { useFireFeed } from './useFireFeed'
 import './App.css'
 
-// Check if mobile on initial render
+// Phones and small tablets get the stacked layout and bottom sheets
 const isMobileDevice = () => window.innerWidth <= 768
 
 // Lazy load heavy Map component (Leaflet is large)
 const Map = lazy(() => import('./Map'))
 
-// Map legend — lightweight, rendered over the map
-const MapLegend = ({ knownCount = 0, onExplainKnown }) => (
-  <div className="map-legend">
-    <div className="map-legend-title">Actividad satelital por cuadrícula</div>
-    <div className="map-legend-item">
-      <span className="map-legend-dot" style={{ backgroundColor: '#dc2626' }} />
-      <span>Muy alta</span>
-    </div>
-    <div className="map-legend-item">
-      <span className="map-legend-dot" style={{ backgroundColor: '#f97316' }} />
-      <span>Alta</span>
-    </div>
-    <div className="map-legend-item">
-      <span className="map-legend-dot" style={{ backgroundColor: '#eab308' }} />
-      <span>Moderada</span>
-    </div>
-    <div className="map-legend-item">
-      <span className="map-legend-dot" style={{ backgroundColor: '#22c55e' }} />
-      <span>Baja</span>
-    </div>
-    <div className="map-legend-item map-legend-known">
-      <span className="map-legend-diamond" aria-hidden="true" />
-      <span>
-        Fuente de calor conocida{knownCount > 0 && <strong> · {knownCount}</strong>}
-        <small>Industria, volcán o desierto: no es incendio</small>
-      </span>
-    </div>
-    {onExplainKnown && (
-      <button type="button" className="map-legend-explain" onClick={onExplainKnown}>
-        ¿Por qué hay puntos en gris?
-      </button>
-    )}
-  </div>
-)
+const PEAK_NOTICE_KEY = 'matta.peakNotice.hidden'
 
-// Heatmap mode has no markers — explain what the blobs mean
-const HeatLegend = () => (
-  <div className="map-legend">
-    <div className="map-legend-title">Mapa de calor</div>
-    <div className="map-legend-item">
-      <span className="map-legend-dot" style={{ backgroundColor: '#eab308' }} />
-      <span>Zonas de concentracion de focos</span>
-    </div>
-    <div className="map-legend-item">
-      <span>Colores mas intensos = mayor potencia (FRP)</span>
-    </div>
-    <div className="map-legend-item">
-      <span>No incluye fuentes de calor conocidas (industria, volcanes)</span>
-    </div>
-  </div>
-)
+const GEOLOCATION_ERRORS = {
+  1: 'No se dio permiso para usar su ubicación.',
+  2: 'No se pudo determinar su ubicación.',
+  3: 'La ubicación tardó demasiado. Intente de nuevo.'
+}
 
 const getFireCountry = (properties = {}) =>
   properties.country || (properties.region === 'unknown' ? 'Fuera de Chile' : 'Chile')
 
-const defaultFilters = {
-  source: 'all',
-  confidence: 'all',
-  intensity: 'all',
-  daynight: 'all',
-  region: 'all',
-  minFrp: 0,
-  maxFrp: 0,
-  chileOnly: true,
-  // Known heat sources (industry, volcanoes, desert) are shown in grey, never hidden by default
-  showKnownSources: true
-}
-
 function loadStoredFilters() {
-  if (typeof window === 'undefined') return defaultFilters
+  if (typeof window === 'undefined') return { ...DEFAULT_FILTERS }
 
   try {
     const stored = localStorage.getItem('matta.filters.v1')
-    if (!stored) return defaultFilters
-
-    const parsed = JSON.parse(stored)
-    return { ...defaultFilters, ...parsed }
+    if (!stored) return { ...DEFAULT_FILTERS }
+    return { ...DEFAULT_FILTERS, ...JSON.parse(stored) }
   } catch (err) {
     console.error('Failed to parse saved filters:', err)
-    return defaultFilters
+    return { ...DEFAULT_FILTERS }
   }
 }
 
@@ -106,47 +59,94 @@ function getDataTimestamp(data) {
   return parsed && !Number.isNaN(parsed.getTime()) && parsed.getUTCFullYear() > 1970 ? parsed : null
 }
 
+function formatDataAge(minutes) {
+  if (minutes === null) return ''
+  if (minutes < 1) return 'ahora'
+  if (minutes < 60) return `hace ${minutes} min`
+  return `hace ${Math.floor(minutes / 60)} h`
+}
+
+const formatClock = date => date?.toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+
+function readSession(key) {
+  try { return sessionStorage.getItem(key) } catch { return null }
+}
+
+function writeSession(key, value) {
+  try { sessionStorage.setItem(key, value) } catch { /* The notice simply shows again next visit. */ }
+}
+
+// A strip under the header. "collapsible" keeps only the title until the reader asks
+// for the explanation, so a long notice does not push the map down on a phone.
+function Banner({ tone, icon, title, children, role, onDismiss, collapsible = false }) {
+  const [expanded, setExpanded] = useState(false)
+  const showBody = !collapsible || expanded
+  return (
+    <div className={`banner banner-${tone}`} role={role}>
+      <Icon name={icon} size={18} className="banner-icon" />
+      <p className="banner-text">
+        {title && <strong>{title}</strong>}
+        {title && ' '}
+        {showBody && <span>{children}</span>}
+        {!showBody && (
+          <button type="button" className="link-btn banner-more" onClick={() => setExpanded(true)}>
+            Ver más
+          </button>
+        )}
+      </p>
+      {onDismiss && (
+        <button type="button" className="banner-dismiss" onClick={onDismiss} aria-label="Ocultar este aviso">
+          <Icon name="x" />
+        </button>
+      )}
+    </div>
+  )
+}
+
 function App() {
-  // Use function form for state initialization
-  const [theme, setTheme] = useState(() => {
-    if (typeof window !== 'undefined') {
-      return localStorage.getItem('theme') || 'dark'
-    }
-    return 'dark'
-  })
-  const [showHeatmap, setShowHeatmap] = useState(() => false)
-  const [showClusters, setShowClusters] = useState(() => true)
-  const [showVegetation, setShowVegetation] = useState(() => false)
-  const [alerts, setAlerts] = useState(() => [])
+  const [theme, setTheme] = useState(() => (typeof window !== 'undefined' && localStorage.getItem('theme')) || 'dark')
+  const [showHeatmap, setShowHeatmap] = useState(false)
+  const [showClusters, setShowClusters] = useState(true)
+  const [showVegetation, setShowVegetation] = useState(false)
+  const [vegetationStatus, setVegetationStatus] = useState('loading')
+  const [vegetationAttempt, setVegetationAttempt] = useState(0)
+  const [alerts, setAlerts] = useState([])
+  const alertSeq = useRef(0)
   const [timeRange, setTimeRange] = useState(() => ({ min: 0, max: Infinity }))
   const [currentHour, setCurrentHour] = useState(() => new Date().getHours())
-  const [isMobile, setIsMobile] = useState(() => isMobileDevice())
+  const [isMobile, setIsMobile] = useState(isMobileDevice)
   const [activeSidePanel, setActiveSidePanel] = useState(() => (isMobileDevice() ? null : 'risk'))
-  const [regions, setRegions] = useState(() => ({}))
-  const [filters, setFilters] = useState(() => loadStoredFilters())
-  const [showFilters, setShowFilters] = useState(() => false)
-  const [showTrustNotice, setShowTrustNotice] = useState(() => false)
-  const [showSavedPlaces, setShowSavedPlaces] = useState(() => false)
+  const [regions, setRegions] = useState({})
+  const [filters, setFilters] = useState(loadStoredFilters)
+  // Map tools open one at a time: 'filters' | 'places' | 'sources'
+  const [openTool, setOpenTool] = useState(null)
+  const toolButtons = useRef({})
+  const [legendOpen, setLegendOpen] = useState(() => !isMobileDevice())
+  const [peakNoticeHidden, setPeakNoticeHidden] = useState(() => readSession(PEAK_NOTICE_KEY) === '1')
   // Saved-place map picking: user clicks the map to set lat/lng
-  const [pickingPlace, setPickingPlace] = useState(() => false)
-  const [placeDraft, setPlaceDraft] = useState(() => null)
+  const [pickingPlace, setPickingPlace] = useState(false)
+  const [placeDraft, setPlaceDraft] = useState(null)
+  // Requests to move the map (whole country, a saved place, the user's location)
+  const [viewRequest, setViewRequest] = useState(null)
+  const [userLocation, setUserLocation] = useState(null)
+  const [mapMessage, setMapMessage] = useState(null)
   // Ticking clock for staleness display
   const [now, setNow] = useState(() => Date.now())
 
-  const handlePlaceAlert = useCallback(alert => setAlerts(prev => [alert, ...prev.slice(0, 9)]), [])
-  const { fires, loading, error, wsConnected } = useFireFeed()
+  const handlePlaceAlert = useCallback(alert => {
+    alertSeq.current += 1
+    const id = alertSeq.current
+    setAlerts(prev => [{ ...alert, id }, ...prev.slice(0, 9)])
+  }, [])
+  const { fires, loading, error, wsConnected, refresh } = useFireFeed()
   const [savedPlaces, setSavedPlaces, storageError] = useSavedPlaces(fires, handlePlaceAlert)
-  const lastUpdated = useMemo(() => fires ? getDataTimestamp(fires) : null, [fires])
+  const lastUpdated = useMemo(() => (fires ? getDataTimestamp(fires) : null), [fires])
   const latestObservation = useMemo(() => Math.max(0, ...(fires?.features || []).map(f => f.properties.timestamp || 0)), [fires])
-  const [vegetationStatus, setVegetationStatus] = useState('loading')
-  const [vegetationAttempt, setVegetationAttempt] = useState(0)
 
   // Update current hour every minute for time-based risk indicators,
   // and tick the staleness clock every 30s so "hace X min" stays honest
   useEffect(() => {
-    const interval = setInterval(() => {
-      setCurrentHour(new Date().getHours())
-    }, 60000)
+    const interval = setInterval(() => setCurrentHour(new Date().getHours()), 60000)
     const tick = setInterval(() => setNow(Date.now()), 30000)
     return () => {
       clearInterval(interval)
@@ -154,17 +154,20 @@ function App() {
     }
   }, [])
 
-  // Handle window resize for mobile detection
   useEffect(() => {
-    const handleResize = () => {
-      setIsMobile(isMobileDevice())
-    }
+    const handleResize = () => setIsMobile(isMobileDevice())
     window.addEventListener('resize', handleResize)
     return () => window.removeEventListener('resize', handleResize)
   }, [])
 
-  const { min: timeMin, max: timeMax } = timeRange
+  // Keep the page background and the browser chrome in the chosen theme
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#182035' : '#ffffff')
+  }, [theme])
+
   const filterError = validateFRPRange(filters)
+  const activeFilterCount = countActiveFilters(filters)
 
   // Client-side filtering combining all filters.
   // Everything the user sees (map, counts, indicators) derives from THIS set,
@@ -185,72 +188,47 @@ function App() {
     }
   }, [fires, filters, timeRange])
 
+  const filteredGroups = useMemo(() => groupFires(filteredFires?.features), [filteredFires])
+
   // Calculate risk indicators from the VISIBLE fire set
   const riskIndicators = useMemo(() => {
     const peakHours = isPeakFireHours()
 
     let hasHighWind = false
+    let windKnown = false
     let maxWindSpeed = 0
     let majorFiresCount = 0
     let chileFiresCount = 0
-    let knownDetections = 0
+    const knownDetections = (filteredFires?.features || []).filter(f => isKnownSource(f.properties)).length
 
-    if (filteredFires?.features) {
-      knownDetections = filteredFires.features.filter(f => isKnownSource(f.properties)).length
-      groupFires(filteredFires.features).forEach(({ main: f }) => {
-        const props = f.properties
-        if (getFireCountry(props) !== 'Chile') return
-        // Industry, volcanoes, desert and sea are not fire activity
-        if (isKnownSource(props)) return
+    filteredGroups.forEach(({ main: f }) => {
+      const props = f.properties
+      if (getFireCountry(props) !== 'Chile') return
+      // Industry, volcanoes, desert and sea are not fire activity
+      if (isKnownSource(props)) return
 
-        chileFiresCount++
-        if (props.wind_speed >= 20) hasHighWind = true
-        if (props.wind_speed > maxWindSpeed) maxWindSpeed = props.wind_speed
-        if (props.severity === 'major' || props.severity === 'significant') majorFiresCount++
-      })
-    }
+      chileFiresCount++
+      if (props.wind_available || props.wind_speed > 0) windKnown = true
+      if (props.wind_speed >= 20) hasHighWind = true
+      if (props.wind_speed > maxWindSpeed) maxWindSpeed = props.wind_speed
+      if (props.severity === 'major' || props.severity === 'significant') majorFiresCount++
+    })
 
-    return {
-      peakHours,
-      hasHighWind,
-      maxWindSpeed,
-      majorFiresCount,
-      chileFiresCount,
-      knownDetections
-    }
-  }, [filteredFires, currentHour])
+    return { peakHours, hasHighWind, windKnown, maxWindSpeed, majorFiresCount, chileFiresCount, knownDetections }
+    // currentHour re-evaluates the peak hours every minute
+  }, [filteredFires, filteredGroups, currentHour])
 
   const sidePanelStatus = useMemo(() => {
     if (riskIndicators.hasHighWind) {
-      return {
-        label: 'Viento alto',
-        detail: `${riskIndicators.maxWindSpeed.toFixed(0)} km/h max`,
-        tone: 'warning'
-      }
+      return { label: 'Viento alto', detail: `${riskIndicators.maxWindSpeed.toFixed(0)} km/h máx.`, tone: 'warning', icon: 'alert' }
     }
-
     if (riskIndicators.peakHours) {
-      return {
-        label: 'Horario de mayor riesgo',
-        detail: '12:00-18:00 hrs',
-        tone: 'warning'
-      }
+      return { label: 'Horario de mayor riesgo', detail: '12:00–18:00', tone: 'warning', icon: 'sun' }
     }
-
-    return {
-      label: 'Vigilancia',
-      detail: 'Grupos observados',
-      tone: 'stable'
-    }
+    return { label: 'Vigilancia', detail: 'grupos observados', tone: 'stable', icon: 'clock' }
   }, [riskIndicators])
 
-  const relevantFiresLabel = useMemo(() => {
-    const count = riskIndicators.majorFiresCount
-    const total = riskIndicators.chileFiresCount
-    return count === 1 ? `1 de ${total} relevante` : `${count} de ${total} relevantes`
-  }, [riskIndicators.majorFiresCount, riskIndicators.chileFiresCount])
-
-  const toggleSidePanel = useCallback((panel) => {
+  const toggleSidePanel = useCallback(panel => {
     setActiveSidePanel(prev => (prev === panel ? null : panel))
   }, [])
 
@@ -266,11 +244,8 @@ function App() {
     fetch('/api/regions')
       .then(r => r.json())
       .then(data => {
-        if (data?.body) {
-          setRegions(data.body)
-        } else if (data) {
-          setRegions(data)
-        }
+        if (data?.body) setRegions(data.body)
+        else if (data) setRegions(data)
       })
       .catch(console.error)
   }, [])
@@ -288,8 +263,97 @@ function App() {
     })
   }, [])
 
-  const dismissAlert = useCallback((index) => {
-    setAlerts(prev => prev.filter((_, i) => i !== index))
+  const dismissAlert = useCallback(id => {
+    setAlerts(prev => prev.filter(alert => alert.id !== id))
+  }, [])
+
+  // Map tools: one open at a time, Escape or the close button returns focus to its toolbar button
+  const toggleTool = useCallback(tool => {
+    setOpenTool(current => (current === tool ? null : tool))
+    setPickingPlace(false)
+  }, [])
+
+  const closeTool = useCallback(() => {
+    setPickingPlace(false)
+    setOpenTool(null)
+    if (openTool) toolButtons.current[openTool]?.focus()
+  }, [openTool])
+
+  useEffect(() => {
+    if (!openTool) return undefined
+    const onKey = event => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (pickingPlace) setPickingPlace(false)
+      else closeTool()
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [openTool, pickingPlace, closeTool])
+
+  // Saved-place map picking flow
+  const handleStartPlacePick = useCallback(() => setPickingPlace(true), [])
+  const handleCancelPlacePick = useCallback(() => setPickingPlace(false), [])
+
+  const handleMapClick = useCallback(latlng => {
+    if (!pickingPlace) return
+    setPlaceDraft({ lat: latlng.lat.toFixed(5), lng: latlng.lng.toFixed(5) })
+    setPickingPlace(false)
+  }, [pickingPlace])
+
+  const showAllChile = useCallback(() => setViewRequest({ kind: 'chile', nonce: Date.now() }), [])
+
+  const focusArea = useCallback((lat, lng, radiusKm) => {
+    setViewRequest({ kind: 'area', lat, lng, radiusKm, nonce: Date.now() })
+  }, [])
+
+  const focusPlace = useCallback(place => {
+    focusArea(place.lat, place.lng, place.radiusKm)
+    // On a phone the sheet covers the map: close it to show the place
+    if (isMobile) closeTool()
+  }, [focusArea, isMobile, closeTool])
+
+  const locateUser = useCallback(() => {
+    if (!navigator.geolocation) {
+      setMapMessage({ text: 'Este navegador no permite conocer su ubicación.' })
+      return
+    }
+    setMapMessage({ text: 'Buscando su ubicación…', busy: true })
+    navigator.geolocation.getCurrentPosition(
+      position => {
+        const { latitude: lat, longitude: lng, accuracy } = position.coords
+        setUserLocation({ lat, lng, accuracy })
+        focusArea(lat, lng, 30)
+        setMapMessage(null)
+      },
+      err => setMapMessage({ text: GEOLOCATION_ERRORS[err.code] || GEOLOCATION_ERRORS[2] }),
+      { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 }
+    )
+  }, [focusArea])
+
+  // Map messages fade after a few seconds, except while a search is running
+  useEffect(() => {
+    if (!mapMessage || mapMessage.busy) return undefined
+    const timer = setTimeout(() => setMapMessage(null), 6000)
+    return () => clearTimeout(timer)
+  }, [mapMessage])
+
+  const toggleVegetation = useCallback(on => {
+    setVegetationStatus('loading')
+    setShowVegetation(on)
+    // A new layer needs its key: open the legend that explains it
+    if (on) setLegendOpen(true)
+  }, [])
+
+  const retryVegetation = useCallback(() => {
+    setVegetationStatus('loading')
+    setVegetationAttempt(n => n + 1)
+  }, [])
+
+  const resetFilters = useCallback(() => setFilters({ ...DEFAULT_FILTERS }), [])
+
+  const hidePeakNotice = useCallback(() => {
+    setPeakNoticeHidden(true)
+    writeSession(PEAK_NOTICE_KEY, '1')
   }, [])
 
   // Data freshness — the single most important trust signal in this app
@@ -301,199 +365,79 @@ function App() {
   // Refresh cadence is 1 min; anything older than 3 min means the pipe is stale
   const isStale = dataAgeMinutes !== null && dataAgeMinutes >= 3
 
-  const formatDataAge = useCallback((minutes) => {
-    if (minutes === null) return ''
-    if (minutes < 1) return 'ahora'
-    if (minutes < 60) return `hace ${minutes} min`
-    const hours = Math.floor(minutes / 60)
-    return `hace ${hours} h`
-  }, [])
+  let statusLine
+  if (loading && !fires) {
+    statusLine = <span>Cargando datos…</span>
+  } else if (!fires?.features) {
+    statusLine = <span>{error ? `Error: ${error}` : 'Sin datos'}</span>
+  } else {
+    const observationAge = latestObservation
+      ? formatDataAge(Math.floor((now / 1000 - latestObservation) / 60))
+      : 'sin datos'
+    statusLine = (
+      <>
+        <span>Consulta {formatClock(lastUpdated) || 'pendiente'}{dataAgeMinutes !== null && ` (${formatDataAge(dataAgeMinutes)})`}</span>
+        <span>Última observación {observationAge}</span>
+        {error && <span className="status-error">{error}</span>}
+      </>
+    )
+  }
 
-  const getStatusText = useCallback(() => {
-    if (loading && !fires) return 'Cargando datos...'
-    if (error) return `Error: ${error}`
-    if (fires?.features) {
-      const chileCount = riskIndicators.chileFiresCount
-      const time = lastUpdated?.toLocaleTimeString('es-CL') || 'pendiente'
-      const age = dataAgeMinutes !== null ? ` (${formatDataAge(dataAgeMinutes)})` : ''
-      const known = riskIndicators.knownDetections > 0 ? ` (${riskIndicators.knownDetections} en fuentes conocidas)` : ''
-      return `${filteredFires?.features.length || 0} detecciones${known} · ${groupFires(filteredFires?.features).length} grupos de cuadrícula · Consulta ${time}${age} · Última observación ${latestObservation ? formatDataAge(Math.floor((now / 1000 - latestObservation) / 60)) : 'sin datos'}`
-    }
-    return 'Sin datos'
-  }, [loading, fires, error, lastUpdated, riskIndicators, dataAgeMinutes, formatDataAge, filteredFires, latestObservation, now])
-
-  // Saved-place map picking flow
-  const handleStartPlacePick = useCallback(() => {
-    setPickingPlace(true)
-  }, [])
-
-  const handleMapClick = useCallback((latlng) => {
-    if (!pickingPlace) return
-    setPlaceDraft({ lat: latlng.lat.toFixed(5), lng: latlng.lng.toFixed(5) })
-    setPickingPlace(false)
-  }, [pickingPlace])
-
-  const buildExportParams = useCallback((format) => {
-    const params = new URLSearchParams({ format, days: '2' })
-    if (filters.chileOnly) params.set('chile_only', 'true')
-    if (filters.showKnownSources === false) params.set('exclude_known', 'true')
-    if (filters.source !== 'all') params.set('source', filters.source)
-    if (filters.confidence !== 'all') params.set('confidence', filters.confidence)
-    if (filters.intensity !== 'all') params.set('intensity', filters.intensity)
-    if (filters.daynight !== 'all') params.set('daynight', filters.daynight)
-    if (filters.region !== 'all') params.set('region', filters.region)
-    if (filters.minFrp > 0) params.set('min_frp', filters.minFrp.toString())
-    if (filters.maxFrp > 0) params.set('max_frp', filters.maxFrp.toString())
-    if (timeMin > 0) params.set('from_ts', timeMin.toString())
-    if (timeMax < Infinity) params.set('to_ts', timeMax.toString())
-    return params
-  }, [filters, timeMin, timeMax])
+  const detectionCount = filteredFires?.features.length || 0
+  const knownNote = riskIndicators.knownDetections > 0 ? ` (${riskIndicators.knownDetections} en fuentes conocidas)` : ''
+  const detectionSummary = fires?.features
+    ? `En el mapa: ${detectionCount} detecciones${knownNote} en ${filteredGroups.length} grupos de cuadrícula. Las cifras de arriba no cuentan industria, volcanes ni desierto.`
+    : null
+  const downloads = filterError ? null : { csv: exportUrl('csv', filters, timeRange), geojson: exportUrl('geojson', filters, timeRange) }
+  const noMatches = Boolean(fires?.features) && detectionCount === 0
 
   return (
     <div className={`app-container ${theme}`}>
-      <header className="header">
-        <div className="header-left">
-          <h1>Monitor de Incendios{!isMobile && ' - Chile'}</h1>
-          <div className="status-badges">
-            <span className={`status-badge ${wsConnected ? 'connected' : 'disconnected'}`}>
-              {wsConnected ? 'Conectado' : 'Sin conexión en vivo · consulta HTTP'}
-            </span>
-          </div>
-        </div>
-        <div className="header-right">
-          <span className={`status-text ${isStale ? 'stale' : ''}`} aria-live="polite">{getStatusText()}</span>
-          <div className="header-controls">
-            <button
-              className={`toggle-btn ${showFilters ? 'active' : ''}`}
-              onClick={() => setShowFilters(!showFilters)}
-              title="Filtrar incendios"
-            >
-              Filtros
-            </button>
-            <button
-              className="toggle-btn export-btn"
-              disabled={Boolean(filterError)}
-              onClick={() => {
-                window.open(`/api/export?${buildExportParams('csv').toString()}`, '_blank')
-              }}
-              title="Exportar CSV"
-            >
-              CSV
-            </button>
-            <button
-              className="toggle-btn export-btn"
-              disabled={Boolean(filterError)}
-              onClick={() => {
-                window.open(`/api/export?${buildExportParams('geojson').toString()}`, '_blank')
-              }}
-              title="Exportar GeoJSON"
-            >
-              GeoJSON
-            </button>
-            <button
-              className={`toggle-btn ${showTrustNotice ? 'active' : ''}`}
-              onClick={() => setShowTrustNotice(!showTrustNotice)}
-              title="Informacion de fuentes"
-            >
-              Info
-            </button>
-            <button
-              className={`toggle-btn ${showSavedPlaces ? 'active' : ''}`}
-              onClick={() => setShowSavedPlaces(!showSavedPlaces)}
-              title="Lugares guardados"
-            >
-              Lugares
-            </button>
-            <button
-              className={`toggle-btn ${showHeatmap ? 'active' : ''}`}
-              onClick={() => setShowHeatmap(!showHeatmap)}
-              title="Ver zonas de mayor concentracion de incendios"
-            >
-              {isMobile ? 'Calor' : 'Mapa de calor'}
-            </button>
-            <button
-              className={`toggle-btn ${showVegetation ? 'active' : ''}`}
-              onClick={() => { setVegetationStatus('loading'); setShowVegetation(!showVegetation) }}
-              title="Muestra zonas con vegetacion que pueden arder"
-            >
-              {isMobile ? 'Vegetac.' : 'Vegetacion'}
-            </button>
-            <button
-              className={`toggle-btn ${showClusters ? 'active' : ''}`}
-              onClick={() => setShowClusters(!showClusters)}
-              title="Agrupa focos cercanos para ver mejor el mapa"
-            >
-              Agrupar
-            </button>
-            <a className="header-link" href="/research/" title="Análisis de datos detrás del monitor">
-              {isMobile ? 'Investig.' : 'Investigación'}
-            </a>
-            <button className="theme-btn" onClick={toggleTheme} title="Cambiar tema claro/oscuro">
-              {theme === 'dark' ? '☀️' : '🌙'}
-            </button>
-          </div>
-        </div>
-      </header>
+      <AppHeader
+        isMobile={isMobile}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        wsConnected={wsConnected}
+        isStale={isStale}
+        statusLine={statusLine}
+        openTool={openTool}
+        onToggleTool={toggleTool}
+        toolButtons={toolButtons}
+        activeFilterCount={activeFilterCount}
+        placesCount={savedPlaces.length}
+        downloads={downloads}
+        downloadError={filterError}
+      />
 
-      {fires?.metadata?.partial && <div role="status" className="risk-banner">NASA FIRMS: algunas fuentes no están disponibles. Se conservan sus observaciones recientes.</div>}
-      {filterError && <div role="alert" className="risk-banner">{filterError} Corrija los filtros para exportar.</div>}
-      {storageError && <div role="alert" className="risk-banner">{storageError}</div>}
-      {/* Alerts */}
-      {alerts.length > 0 && (
-        <div className="alerts-container" role="log" aria-live="polite" aria-label="Alertas de incendio">
-          {alerts.map((alert, index) => (
-            <div key={index} className="alert-item" role="alert">
-              <span className="alert-icon" aria-hidden="true">🔥</span>
-              <span className="alert-message">{alert.message}</span>
-              <button className="alert-dismiss" onClick={() => dismissAlert(index)} aria-label="Descartar alerta">×</button>
-            </div>
-          ))}
-        </div>
+      {fires?.metadata?.partial && (
+        <Banner tone="info" icon="info" role="status">
+          NASA FIRMS: algunas fuentes no están disponibles. Se conservan sus observaciones recientes.
+        </Banner>
       )}
+      {filterError && (
+        <Banner tone="error" icon="alert" role="alert">{filterError} Corrija los filtros para descargar.</Banner>
+      )}
+      {storageError && <Banner tone="info" icon="alert" role="alert">{storageError}</Banner>}
 
       {/* Stale data warning — a dead feed must degrade loudly */}
       {isStale && (
-        <div className="risk-banner stale-data" role="alert">
-          <span className="risk-icon">📡</span>
-          <div className="risk-content">
-            <strong>DATOS DESACTUALIZADOS</strong>
-            <span>
-              {wsConnected
-                ? `Sin datos nuevos ${formatDataAge(dataAgeMinutes)}. Los focos mostrados pueden haber cambiado.`
-                : `Sin conexion en vivo. Mostrando datos de ${lastUpdated?.toLocaleTimeString('es-CL')} (${formatDataAge(dataAgeMinutes)}).`}
-            </span>
-          </div>
-        </div>
+        <Banner tone="critical" icon="clock" role="alert" title="Datos desactualizados.">
+          {wsConnected
+            ? `Sin datos nuevos ${formatDataAge(dataAgeMinutes)}. Los focos mostrados pueden haber cambiado.`
+            : `Sin conexión en vivo. Mostrando datos de las ${formatClock(lastUpdated)} (${formatDataAge(dataAgeMinutes)}).`}
+        </Banner>
       )}
 
-      {/* Peak Hours Warning */}
-      {riskIndicators.peakHours && (
-        <div className="risk-banner peak-hours">
-          <span className="risk-icon">⚠️</span>
-          <div className="risk-content">
-            <strong>HORARIO DE MAYOR RIESGO (12:00–18:00)</strong>
-            <span>El 70% de los incendios de 200 ha o más empezó en este horario (CONAF 1985–2024), cuando el aire está más seco. No es una predicción de incendio.</span>
-          </div>
-          {riskIndicators.majorFiresCount > 0 && (
-            <span className="risk-stat">{relevantFiresLabel} grupos</span>
-          )}
-        </div>
+      {/* Peak hours: context, not an alarm. It can be hidden for this visit;
+          the side panel keeps showing the condition. */}
+      {riskIndicators.peakHours && !peakNoticeHidden && (
+        <Banner tone="warning" icon="sun" title="Horario de mayor riesgo (12:00–18:00)." onDismiss={hidePeakNotice} collapsible={isMobile}>
+          El 70% de los incendios de 200 ha o más empezó en este horario (CONAF 1985–2024), cuando el aire está más seco. No es una predicción de incendio.
+        </Banner>
       )}
 
-      <div className="main-content">
-        <div className="map-wrapper">
-          {showSavedPlaces && (
-            <SavedPlacesPanel
-              places={savedPlaces}
-              setPlaces={setSavedPlaces}
-              draftCoords={placeDraft}
-              pickingPlace={pickingPlace}
-              onStartPlacePick={handleStartPlacePick}
-            />
-          )}
-          {showTrustNotice && fires?.metadata && (
-            <TrustNotice metadata={fires.metadata} onClose={() => setShowTrustNotice(false)} />
-          )}
+      <main className="main-content">
+        <section className="map-wrapper" aria-label="Mapa de detecciones satelitales">
           {fires && (
             <TimeSlider
               fires={fires}
@@ -501,21 +445,8 @@ function App() {
               onTimeRangeChange={setTimeRange}
             />
           )}
-          <div className="map-container">
-            {showFilters && (
-              <FilterPanel
-                filters={filters}
-                setFilters={setFilters}
-                regions={regions}
-                isMobile={isMobile}
-                isOpen={showFilters}
-                onClose={() => setShowFilters(false)}
-              />
-            )}
-            {loading && !fires && (
-              <div className="loading-overlay">Cargando datos satelitales...</div>
-            )}
-            <Suspense fallback={<div className="loading-overlay">Cargando mapa...</div>}>
+          <div className={`map-container ${pickingPlace ? 'is-picking' : ''}`}>
+            <Suspense fallback={<MapNotice kind="loading">Cargando mapa…</MapNotice>}>
               <Map
                 fires={filteredFires}
                 theme={theme}
@@ -524,45 +455,145 @@ function App() {
                 showVegetation={showVegetation}
                 savedPlaces={savedPlaces}
                 onMapClick={handleMapClick}
-                pickingPlace={pickingPlace}
                 vegetationAttempt={vegetationAttempt}
                 onVegetationStatus={setVegetationStatus}
+                viewRequest={viewRequest}
+                userLocation={userLocation}
               />
             </Suspense>
-            {showVegetation && <div className="layer-status" role="status">
-              ESA WorldCover 2020 · Cobertura del suelo, no humedad ni combustible actual.
-              {vegetationStatus === 'loading' && <span> Cargando capa…</span>}
-              {vegetationStatus === 'error' && <span> La capa no se pudo cargar por completo. <button onClick={() => { setVegetationStatus('loading'); setVegetationAttempt(n => n + 1) }}>Reintentar</button></span>}
-            </div>}
-            {showHeatmap ? <HeatLegend /> : <MapLegend knownCount={riskIndicators.knownDetections} onExplainKnown={explainKnownSources} />}
-          </div>
-        </div>
 
-        <div className="side-panels" aria-label="Panel lateral de emergencia y riesgo">
+            <div className="map-controls">
+              <LayersControl
+                showHeatmap={showHeatmap}
+                onHeatmapChange={setShowHeatmap}
+                showClusters={showClusters}
+                onClustersChange={setShowClusters}
+                showVegetation={showVegetation}
+                onVegetationChange={toggleVegetation}
+              />
+              <button type="button" className="map-control-btn" onClick={showAllChile} aria-label="Ver todo Chile" title="Ver todo Chile">
+                <Icon name="expand" size={18} />
+              </button>
+              <button type="button" className="map-control-btn" onClick={locateUser} aria-label="Ir a mi ubicación" title="Ir a mi ubicación">
+                <Icon name="locate" size={18} />
+              </button>
+            </div>
+
+            {loading && !fires && <MapNotice kind="loading">Cargando datos satelitales…</MapNotice>}
+            {!loading && !fires && error && (
+              <MapNotice kind="error" action={refresh ? { label: 'Reintentar', onClick: refresh } : null}>
+                No se pudieron cargar las detecciones. {error}
+              </MapNotice>
+            )}
+            {noMatches && (
+              <MapNotice kind="empty" action={activeFilterCount > 0 ? { label: 'Limpiar filtros', onClick: resetFilters } : null}>
+                {activeFilterCount > 0
+                  ? 'Ninguna detección coincide con los filtros.'
+                  : 'Sin detecciones en el período seleccionado.'}
+              </MapNotice>
+            )}
+            {mapMessage && <div className="map-toast" role="status">{mapMessage.text}</div>}
+
+            {/* Saved-place alerts sit over the map, never over the 132 button */}
+            {alerts.length > 0 && (
+              <div className="alerts-container" role="log" aria-live="polite" aria-label="Alertas de lugares guardados">
+                {alerts.map(alert => {
+                  const coordinates = alert.feature?.geometry?.coordinates
+                  return (
+                    <div key={alert.id} className="alert-item" role="alert">
+                      <span className="alert-icon" aria-hidden="true"><Icon name="flame" size={18} /></span>
+                      <span className="alert-message">{alert.message}</span>
+                      {coordinates && (
+                        <button type="button" className="alert-action" onClick={() => focusArea(coordinates[1], coordinates[0], 5)}>
+                          Ver
+                        </button>
+                      )}
+                      <button type="button" className="alert-dismiss" onClick={() => dismissAlert(alert.id)} aria-label="Descartar alerta">
+                        <Icon name="x" />
+                      </button>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+
+            <MapLegend
+              heatmap={showHeatmap}
+              open={legendOpen}
+              onToggle={() => setLegendOpen(value => !value)}
+              knownCount={riskIndicators.knownDetections}
+              onExplainKnown={explainKnownSources}
+              vegetation={showVegetation ? { status: vegetationStatus, onRetry: retryVegetation } : null}
+            />
+
+            {openTool && isMobile && !pickingPlace && (
+              <div className="sheet-backdrop" onClick={closeTool} aria-hidden="true" />
+            )}
+            {openTool === 'filters' && (
+              <FilterPanel
+                filters={filters}
+                setFilters={setFilters}
+                regions={regions}
+                resultCount={detectionCount}
+                onClose={closeTool}
+              />
+            )}
+            {openTool === 'places' && (
+              <SavedPlacesPanel
+                places={savedPlaces}
+                setPlaces={setSavedPlaces}
+                draftCoords={placeDraft}
+                pickingPlace={pickingPlace}
+                onStartPlacePick={handleStartPlacePick}
+                onCancelPlacePick={handleCancelPlacePick}
+                onFocusPlace={focusPlace}
+                onClose={closeTool}
+              />
+            )}
+            {openTool === 'sources' && <TrustNotice metadata={fires?.metadata} onClose={closeTool} />}
+          </div>
+        </section>
+
+        <aside className="side-panels" aria-label="Panel lateral de emergencia y riesgo">
           <div className="side-panel-overview">
             <div className="side-panel-title-row">
-              <div>
-                <span className="side-panel-kicker">Chile en vivo</span>
-                <h2>Panel de accion</h2>
+              <div className="side-panel-heading">
+                <h2 className="side-panel-kicker">Chile en vivo</h2>
+                <div className={`condition-chip ${sidePanelStatus.tone}`}>
+                  <Icon name={sidePanelStatus.icon} size={14} />
+                  <span><strong>{sidePanelStatus.label}</strong> · {sidePanelStatus.detail}</span>
+                </div>
               </div>
-              <a className="side-panel-call" href="tel:132" aria-label="Llamar a Bomberos 132">
-                <span>132</span>
-                <small>SOS</small>
+              <a className="side-panel-call" href="tel:132" aria-label="Llamar al 132 Bomberos">
+                <span className="side-panel-call-icon" aria-hidden="true"><Icon name="phone" size={15} /></span>
+                <span className="side-panel-call-text">
+                  <strong>132</strong>{' '}
+                  <small>Bomberos</small>
+                </span>
               </a>
             </div>
-            <div className="side-panel-status">
-              <div className="side-panel-status-row">
-                <span>Condicion</span>
-                <strong className={`side-panel-status-value ${sidePanelStatus.tone}`}>
-                  {sidePanelStatus.label}
-                </strong>
+
+            <div className="kpi-grid">
+              <div className="kpi" role="group" aria-label="Grupos de detecciones">
+                <span className="kpi-value">{riskIndicators.chileFiresCount}</span>
+                <span className="kpi-label">Grupos de detecciones</span>
               </div>
-              <div className="side-panel-status-row">
-                <span>{sidePanelStatus.detail}</span>
-                <strong>{relevantFiresLabel}</strong>
+              <div className={`kpi ${riskIndicators.majorFiresCount > 0 ? 'is-notable' : ''}`} role="group" aria-label="Con actividad alta o muy alta">
+                <span className="kpi-value">{riskIndicators.majorFiresCount}</span>
+                <span className="kpi-label">Con actividad alta o muy alta</span>
+              </div>
+              <div className="kpi" role="group" aria-label="Viento máximo de referencia">
+                <span className="kpi-value">
+                  {riskIndicators.windKnown ? <>{riskIndicators.maxWindSpeed.toFixed(0)}<small> km/h</small></> : '—'}
+                </span>
+                <span className="kpi-label">Viento máx. de referencia</span>
               </div>
             </div>
+            {detectionSummary && (
+              <p className="kpi-caption" title={detectionSummary}>{detectionSummary}</p>
+            )}
           </div>
+
           <InfoPanel
             collapsed={activeSidePanel !== 'info'}
             onToggle={() => toggleSidePanel('info')}
@@ -577,15 +608,16 @@ function App() {
             collapsed={activeSidePanel !== 'burns'}
             onToggle={() => toggleSidePanel('burns')}
           />
-        </div>
-      </div>
 
-      <footer className="app-footer">
-        <span className="footer-message">Fuerza Chile 🇨🇱</span>
-        <a className="footer-link" href="/research/eda-inicial/">
-          Nuevo: análisis de 40 temporadas de incendios CONAF &rarr;
-        </a>
-      </footer>
+          <footer className="side-footer">
+            <a className="side-footer-link" href="/research/eda-inicial/" title="Nuevo: análisis de 40 temporadas de incendios CONAF">
+              <span className="side-footer-tag">Nuevo</span>
+              <span className="side-footer-text">Análisis de 40 temporadas</span>
+            </a>
+            <p className="side-footer-note">Fuerza Chile 🇨🇱</p>
+          </footer>
+        </aside>
+      </main>
     </div>
   )
 }

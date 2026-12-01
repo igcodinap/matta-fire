@@ -11,8 +11,8 @@ vi.mock('./useFireFeed', () => ({
 
 const labels = {
   risk: /Peligro meteorológico/,
-  info: /Informacion y Emergencias/,
-  burns: /Quemas Agricolas/
+  info: /Información y emergencias/,
+  burns: /Quemas agrícolas/
 }
 const header = panel => screen.getByRole('button', { name: labels[panel] })
 function expectExpanded(active) {

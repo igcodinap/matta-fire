@@ -61,6 +61,57 @@ export function isKnownSource(properties) {
   return Boolean(properties?.known_source)
 }
 
+// Activity classes of a grid group. One list for the map markers, clusters and legend.
+export const SEVERITY_LEVELS = [
+  { key: 'major', label: 'Muy alta', color: '#dc2626' },
+  { key: 'significant', label: 'Alta', color: '#f97316' },
+  { key: 'moderate', label: 'Moderada', color: '#eab308' },
+  { key: 'minor', label: 'Baja', color: '#22c55e' }
+]
+
+export function severityColor(severity) {
+  return (SEVERITY_LEVELS.find(level => level.key === severity) || SEVERITY_LEVELS[3]).color
+}
+
+// Chile only, every satellite and class, and known heat sources shown in grey.
+export const DEFAULT_FILTERS = Object.freeze({
+  source: 'all',
+  confidence: 'all',
+  intensity: 'all',
+  daynight: 'all',
+  region: 'all',
+  minFrp: 0,
+  maxFrp: 0,
+  chileOnly: true,
+  showKnownSources: true
+})
+
+// How many filters differ from the defaults (toolbar badge and the "Activos" tag)
+export function countActiveFilters(filters = {}) {
+  return Object.entries(DEFAULT_FILTERS).filter(([key, fallback]) => {
+    const value = filters[key] ?? fallback
+    if (key === 'minFrp' || key === 'maxFrp') return value > 0
+    return value !== fallback
+  }).length
+}
+
+// Download link for the detections on screen: same filters and time window as the map
+export function exportUrl(format, filters, timeRange = {}) {
+  const params = new URLSearchParams({ format, days: '2' })
+  if (filters.chileOnly) params.set('chile_only', 'true')
+  if (filters.showKnownSources === false) params.set('exclude_known', 'true')
+  if (filters.source !== 'all') params.set('source', filters.source)
+  if (filters.confidence !== 'all') params.set('confidence', filters.confidence)
+  if (filters.intensity !== 'all') params.set('intensity', filters.intensity)
+  if (filters.daynight !== 'all') params.set('daynight', filters.daynight)
+  if (filters.region !== 'all') params.set('region', filters.region)
+  if (filters.minFrp > 0) params.set('min_frp', filters.minFrp.toString())
+  if (filters.maxFrp > 0) params.set('max_frp', filters.maxFrp.toString())
+  if (timeRange.min > 0) params.set('from_ts', timeRange.min.toString())
+  if (timeRange.max < Infinity) params.set('to_ts', timeRange.max.toString())
+  return `/api/export?${params.toString()}`
+}
+
 // Filter fires by multiple criteria
 export function filterFires(features, filters, timeRange, metadata) {
   if (!features) return []
@@ -208,7 +259,7 @@ export function formatDetectionTime(timestamp) {
   if (!timestamp) return 'Desconocido'
   const date = new Date(timestamp * 1000)
   return date.toLocaleString('es-CL', {
-    day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'
+    day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
   })
 }
 

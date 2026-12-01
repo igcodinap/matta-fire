@@ -1,15 +1,20 @@
-import React, { useState, useEffect, useCallback } from 'react'
+import React, { useState, useEffect, useCallback, useId, useRef } from 'react'
 import { validatePlace } from './useSavedPlaces'
+import Icon from './icons'
 
-function SavedPlacesPanel({ places, setPlaces, draftCoords, pickingPlace, onStartPlacePick }) {
+const EMPTY_PLACE = { name: '', lat: '', lng: '', radiusKm: 10, notify: true }
+
+function SavedPlacesPanel({ places, setPlaces, draftCoords, pickingPlace, onStartPlacePick, onCancelPlacePick, onFocusPlace, onClose }) {
   const [showAdd, setShowAdd] = useState(false)
-  const [newPlace, setNewPlace] = useState({
-    name: '',
-    lat: '',
-    lng: '',
-    radiusKm: 10,
-    notify: true
-  })
+  const [newPlace, setNewPlace] = useState(EMPTY_PLACE)
+  const [geolocationError, setGeolocationError] = useState(null)
+  const [notificationMessage, setNotificationMessage] = useState(null)
+  const [validationError, setValidationError] = useState(null)
+  const [locating, setLocating] = useState(false)
+  const panel = useRef(null)
+  const id = useId()
+
+  useEffect(() => { panel.current?.focus({ preventScroll: true }) }, [])
 
   // Fill coordinates picked on the map
   useEffect(() => {
@@ -18,13 +23,11 @@ function SavedPlacesPanel({ places, setPlaces, draftCoords, pickingPlace, onStar
       setShowAdd(true)
     }
   }, [draftCoords])
-  const [geolocationError, setGeolocationError] = useState(null)
-  const [notificationMessage, setNotificationMessage] = useState(null)
-  const [validationError, setValidationError] = useState(null)
+
   // Request browser notification permission when user tries to add a notify-enabled place
   const requestNotificationPermission = useCallback(async () => {
     if (!('Notification' in window)) {
-      setNotificationMessage('Este navegador no soporta notificaciones')
+      setNotificationMessage('Este navegador no permite notificaciones. Verá los avisos dentro de la página.')
       return 'unsupported'
     }
     if (Notification.permission === 'granted') {
@@ -32,16 +35,16 @@ function SavedPlacesPanel({ places, setPlaces, draftCoords, pickingPlace, onStar
       return 'granted'
     }
     if (Notification.permission === 'denied') {
-      setNotificationMessage('Permiso de notificaciones rechazado')
+      setNotificationMessage('Las notificaciones del navegador están bloqueadas. Verá los avisos dentro de la página.')
       return 'denied'
     }
     const permission = await Notification.requestPermission()
     if (permission === 'granted') {
       setNotificationMessage(null)
     } else if (permission === 'denied') {
-      setNotificationMessage('Permiso de notificaciones rechazado')
+      setNotificationMessage('Las notificaciones del navegador están bloqueadas. Verá los avisos dentro de la página.')
     } else {
-      setNotificationMessage('Permiso de notificaciones pendiente')
+      setNotificationMessage('Permiso de notificaciones pendiente.')
     }
     return permission
   }, [])
@@ -49,13 +52,15 @@ function SavedPlacesPanel({ places, setPlaces, draftCoords, pickingPlace, onStar
   // Use current location
   const useCurrentLocation = useCallback(() => {
     if (!navigator.geolocation) {
-      setGeolocationError('Geolocation no soportada')
+      setGeolocationError('Este navegador no permite conocer su ubicación.')
       return
     }
 
     setGeolocationError(null)
+    setLocating(true)
     navigator.geolocation.getCurrentPosition(
       (position) => {
+        setLocating(false)
         setNewPlace(prev => ({
           ...prev,
           lat: position.coords.latitude.toFixed(5),
@@ -63,16 +68,17 @@ function SavedPlacesPanel({ places, setPlaces, draftCoords, pickingPlace, onStar
         }))
       },
       (error) => {
-        let message = 'Error de geolocalizacion'
+        setLocating(false)
+        let message = 'No se pudo obtener su ubicación.'
         switch (error.code) {
           case error.PERMISSION_DENIED:
-            message = 'Permiso rechazado'
+            message = 'No se dio permiso para usar su ubicación.'
             break
           case error.POSITION_UNAVAILABLE:
-            message = 'Ubicacion no disponible'
+            message = 'Ubicación no disponible.'
             break
           case error.TIMEOUT:
-            message = 'Tiempo agotado'
+            message = 'La ubicación tardó demasiado. Intente de nuevo.'
             break
         }
         setGeolocationError(message)
@@ -97,7 +103,7 @@ function SavedPlacesPanel({ places, setPlaces, draftCoords, pickingPlace, onStar
     }
 
     setPlaces(prev => [...prev, place])
-    setNewPlace({ name: '', lat: '', lng: '', radiusKm: 10, notify: true })
+    setNewPlace(EMPTY_PLACE)
     setShowAdd(false)
 
     if (place.notify) {
@@ -105,19 +111,20 @@ function SavedPlacesPanel({ places, setPlaces, draftCoords, pickingPlace, onStar
     }
   }, [newPlace, setPlaces, requestNotificationPermission])
 
-  const removePlace = useCallback((id) => {
-    setPlaces(prev => prev.filter(p => p.id !== id))
+  const cancelAdd = () => {
+    setShowAdd(false)
+    setValidationError(null)
+    setGeolocationError(null)
+  }
+
+  const removePlace = useCallback((placeId) => {
+    setPlaces(prev => prev.filter(p => p.id !== placeId))
   }, [setPlaces])
 
-  const toggleNotify = useCallback((id) => {
-    const currentPlace = places.find(p => p.id === id)
+  const toggleNotify = useCallback((placeId) => {
+    const currentPlace = places.find(p => p.id === placeId)
     const shouldRequestPermission = currentPlace ? !currentPlace.notify : false
-    setPlaces(prev => prev.map(p => {
-      if (p.id === id) {
-        return { ...p, notify: !p.notify }
-      }
-      return p
-    }))
+    setPlaces(prev => prev.map(p => (p.id === placeId ? { ...p, notify: !p.notify } : p)))
     if (shouldRequestPermission) {
       requestNotificationPermission()
     }
@@ -125,125 +132,170 @@ function SavedPlacesPanel({ places, setPlaces, draftCoords, pickingPlace, onStar
 
   if (pickingPlace) {
     return (
-      <div className="saved-places-panel picking">
-        <div className="saved-places-header">
-          <h3>Elegir ubicacion</h3>
+      <section className="tool-panel saved-places-panel is-picking" aria-label="Elegir ubicación">
+        <div className="picking-hint" role="status">
+          <span className="picking-icon" aria-hidden="true"><Icon name="pin" size={18} /></span>
+          <p>Haga clic o toque el mapa para fijar la ubicación del lugar.</p>
+          {onCancelPlacePick && (
+            <button type="button" className="btn btn-ghost" onClick={onCancelPlacePick}>Cancelar</button>
+          )}
         </div>
-        <p className="picking-hint">Haz clic en el mapa para fijar la ubicacion del lugar.</p>
-      </div>
+      </section>
     )
   }
 
   return (
-    <div className="saved-places-panel">
-      <div className="saved-places-header">
-        <h3>Lugares guardados</h3>
-        <button className="add-btn" onClick={() => setShowAdd(!showAdd)} aria-label={showAdd ? 'Cerrar formulario' : 'Agregar lugar'}>
-          {showAdd ? '✕' : '+'}
-        </button>
-      </div>
+    <section ref={panel} tabIndex={-1} className="tool-panel saved-places-panel" aria-labelledby={`${id}-title`}>
+      <header className="tool-panel-header">
+        <h2 id={`${id}-title`}>Lugares guardados</h2>
+        <div className="tool-panel-actions">
+          {!showAdd && (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowAdd(true)} aria-label="Agregar lugar">
+              <Icon name="plus" size={14} /> Agregar
+            </button>
+          )}
+          {onClose && (
+            <button type="button" className="icon-btn" onClick={onClose} aria-label="Cerrar lugares guardados">
+              <Icon name="x" size={18} />
+            </button>
+          )}
+        </div>
+      </header>
 
-      {notificationMessage && (
-        <p className="notification-status">{notificationMessage}</p>
-      )}
+      <div className="tool-panel-body">
+        {notificationMessage && <p className="field-note">{notificationMessage}</p>}
 
-      {showAdd && (
-        <div className="saved-places-form">
-          <div className="filter-group">
-            <label>Nombre</label>
-            <input
-              type="text"
-              value={newPlace.name}
-              onChange={(e) => setNewPlace(prev => ({ ...prev, name: e.target.value }))}
-              placeholder="Mi casa, parcela, etc."
-            />
-          </div>
-          <button className="use-location-btn" onClick={onStartPlacePick}>
-            📍 Elegir en el mapa
-          </button>
-          <div className="filter-group">
-            <label>Latitud</label>
-            <input
-              type="text"
-              value={newPlace.lat}
-              onChange={(e) => setNewPlace(prev => ({ ...prev, lat: e.target.value }))}
-              placeholder="-33.44"
-            />
-          </div>
-          <div className="filter-group">
-            <label>Longitud</label>
-            <input
-              type="text"
-              value={newPlace.lng}
-              onChange={(e) => setNewPlace(prev => ({ ...prev, lng: e.target.value }))}
-              placeholder="-70.65"
-            />
-          </div>
-          <div className="filter-group">
-            <label>Radio (km)</label>
-            <input
-              type="number"
-              min="1"
-              max="100"
-              value={newPlace.radiusKm}
-              onChange={(e) => setNewPlace(prev => ({ ...prev, radiusKm: e.target.value }))}
-            />
-          </div>
-          <div className="filter-group checkbox">
-            <label>
+        {showAdd && (
+          <div className="saved-places-form">
+            <label className="field">
+              <span className="field-label">Nombre</span>
+              <input
+                type="text"
+                value={newPlace.name}
+                onChange={(e) => setNewPlace(prev => ({ ...prev, name: e.target.value }))}
+                placeholder="Mi casa, parcela, etc."
+              />
+            </label>
+
+            <div className="field">
+              <span className="field-label">Ubicación</span>
+              <div className="button-row">
+                {onStartPlacePick && (
+                  <button type="button" className="btn btn-secondary" onClick={onStartPlacePick}>
+                    <Icon name="pin" size={14} /> Elegir en el mapa
+                  </button>
+                )}
+                <button type="button" className="btn btn-secondary" onClick={useCurrentLocation} disabled={locating}>
+                  <Icon name="locate" size={14} /> {locating ? 'Buscando…' : 'Usar mi ubicación'}
+                </button>
+              </div>
+            </div>
+
+            <div className="field-pair">
+              <label className="field">
+                <span className="field-label">Latitud</span>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={newPlace.lat}
+                  onChange={(e) => setNewPlace(prev => ({ ...prev, lat: e.target.value }))}
+                  placeholder="-33.44"
+                />
+              </label>
+              <label className="field">
+                <span className="field-label">Longitud</span>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={newPlace.lng}
+                  onChange={(e) => setNewPlace(prev => ({ ...prev, lng: e.target.value }))}
+                  placeholder="-70.65"
+                />
+              </label>
+            </div>
+            {geolocationError && <p className="field-error">{geolocationError}</p>}
+
+            <label className="field">
+              <span className="field-label">Radio de alerta (km)</span>
+              <input
+                type="number"
+                inputMode="numeric"
+                min="1"
+                max="100"
+                value={newPlace.radiusKm}
+                onChange={(e) => setNewPlace(prev => ({ ...prev, radiusKm: e.target.value }))}
+              />
+            </label>
+
+            <label className="switch-row">
               <input
                 type="checkbox"
+                role="switch"
+                className="switch"
                 checked={newPlace.notify}
                 onChange={(e) => setNewPlace(prev => ({ ...prev, notify: e.target.checked }))}
               />
-              Notificar
+              <span>Avisar si hay detecciones cerca</span>
             </label>
+            <p className="field-hint">Las alertas funcionan mientras esta aplicación esté abierta, incluso con este panel cerrado.</p>
+
+            {validationError && <p role="alert" className="field-error">{validationError}</p>}
+            <div className="form-actions">
+              <button type="button" className="btn btn-ghost" onClick={cancelAdd}>Cancelar</button>
+              <button type="button" className="btn btn-primary" onClick={addPlace}>Guardar</button>
+            </div>
           </div>
-          <button className="use-location-btn" onClick={useCurrentLocation}>
-            Usar mi ubicacion
-          </button>
-          {geolocationError && (
-            <p className="geolocation-error">{geolocationError}</p>
-          )}
-          <p className="notification-status">Las alertas funcionan mientras esta aplicación esté abierta, incluso con este panel cerrado.</p>
-          {validationError && <p role="alert" className="geolocation-error">{validationError}</p>}
-          <button className="save-btn" onClick={addPlace}>
-            Guardar
-          </button>
-        </div>
-      )}
+        )}
 
-      {places.length === 0 && !showAdd && (
-        <p className="no-places">Agrega lugares para recibir alertas</p>
-      )}
+        {places.length === 0 && !showAdd && (
+          <div className="empty-state">
+            <span className="empty-state-icon" aria-hidden="true"><Icon name="pin" size={20} /></span>
+            <p><strong>Aún no hay lugares guardados.</strong></p>
+            <p>Agregue su casa, parcela o trabajo para recibir un aviso cuando el satélite detecte calor cerca.</p>
+          </div>
+        )}
 
-      <ul className="saved-places-list">
-        {places.map(place => (
-          <li key={place.id} className="saved-place-item">
-            <div className="place-info">
-              <strong>{place.name}</strong>
-              <span>Radio: {place.radiusKm} km</span>
-            </div>
-            <div className="place-actions">
-              <button
-                className={`notify-btn ${place.notify ? 'active' : ''}`}
-                onClick={() => toggleNotify(place.id)}
-                title={place.notify ? 'Notificaciones activadas' : 'Notificaciones desactivadas'}
-              >
-                {place.notify ? '🔔' : '🔕'}
-              </button>
-              <button
-                className="remove-btn"
-                onClick={() => removePlace(place.id)}
-                title="Eliminar"
-              >
-                ×
-              </button>
-            </div>
-          </li>
-        ))}
-      </ul>
-    </div>
+        {places.length > 0 && (
+          <ul className="saved-places-list">
+            {places.map(place => (
+              <li key={place.id} className="saved-place-item">
+                <button
+                  type="button"
+                  className="place-info"
+                  onClick={() => onFocusPlace?.(place)}
+                  disabled={!onFocusPlace}
+                  title={onFocusPlace ? 'Ver en el mapa' : undefined}
+                >
+                  <strong>{place.name}</strong>
+                  <span>Radio {place.radiusKm} km · {place.notify ? 'con avisos' : 'sin avisos'}</span>
+                </button>
+                <div className="place-actions">
+                  <button
+                    type="button"
+                    className={`icon-btn ${place.notify ? 'is-on' : ''}`}
+                    onClick={() => toggleNotify(place.id)}
+                    aria-pressed={place.notify}
+                    aria-label={`Avisos de ${place.name}`}
+                    title={place.notify ? 'Avisos activados' : 'Avisos desactivados'}
+                  >
+                    <Icon name={place.notify ? 'bell' : 'bellOff'} size={17} />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn danger"
+                    onClick={() => removePlace(place.id)}
+                    aria-label={`Eliminar ${place.name}`}
+                    title="Eliminar"
+                  >
+                    <Icon name="trash" size={17} />
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </section>
   )
 }
 

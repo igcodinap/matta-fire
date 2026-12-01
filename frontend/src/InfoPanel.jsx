@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { KNOWN_SOURCES_RESEARCH_URL } from './fireUtils'
+import Icon from './icons'
 
 function InfoPanel({ collapsed: controlledCollapsed, onToggle, knownExplainRequest = 0 }) {
   const [internalCollapsed, setInternalCollapsed] = useState(false)
@@ -24,30 +25,30 @@ function InfoPanel({ collapsed: controlledCollapsed, onToggle, knownExplainReque
 
   return (
     <div className={`info-panel ${collapsed ? 'collapsed' : ''}`}>
-      <button
-        type="button"
-        className="info-header panel-header-button"
-        onClick={handleToggle}
-        aria-expanded={!collapsed}
-      >
-        <h3>
-          <span className="info-icon">ℹ️</span>
-          <span>
-            <span className="panel-title">Informacion y Emergencias</span>
-            <span className="panel-subtitle">Telefonos y pasos inmediatos</span>
+      <h3 className="panel-heading">
+        <button
+          type="button"
+          className="panel-header-button"
+          onClick={handleToggle}
+          aria-expanded={!collapsed}
+        >
+          <span className="panel-icon panel-icon-info" aria-hidden="true"><Icon name="phone" size={17} /></span>
+          <span className="panel-heading-text">
+            <span className="panel-title">Información y emergencias</span>
+            <span className="panel-subtitle">Teléfonos y pasos inmediatos</span>
           </span>
-        </h3>
-        <span className="panel-header-side">
-          <span className="panel-header-meta">132</span>
-          <span className="info-toggle-icon">{collapsed ? '▶' : '▼'}</span>
-        </span>
-      </button>
+          <span className="panel-header-side">
+            <span className="panel-header-meta">132</span>
+            <Icon name="chevron" className="chevron" />
+          </span>
+        </button>
+      </h3>
 
       {!collapsed && (
       <div className="info-content">
         {/* Emergency Numbers — most important, always first */}
         <section className="info-section emergency-section">
-          <h4>Numeros de Emergencia</h4>
+          <h4>Números de emergencia</h4>
           <div className="emergency-numbers">
             <a href="tel:132" className="emergency-item bomberos">
               <span className="emergency-number">132</span>
@@ -63,7 +64,7 @@ function InfoPanel({ collapsed: controlledCollapsed, onToggle, knownExplainReque
             </a>
             <a href="tel:130" className="emergency-item conaf">
               <span className="emergency-number">130</span>
-              <span className="emergency-label">CONAF Incendios</span>
+              <span className="emergency-label">CONAF incendios</span>
             </a>
           </div>
         </section>
@@ -71,13 +72,13 @@ function InfoPanel({ collapsed: controlledCollapsed, onToggle, knownExplainReque
         {/* What to do */}
         <section className="info-section">
           <h4>Si ve humo o fuego</h4>
-          <ul className="action-list">
-            <li>Llame inmediatamente al <strong>132</strong> (Bomberos) o al <strong>130</strong> (CONAF)</li>
-            <li>Alejese en direccion contraria al viento</li>
-            <li>No intente apagar el fuego usted mismo</li>
-            <li>Avise a sus vecinos</li>
-            <li>Si esta en su casa, cierre puertas y ventanas</li>
-          </ul>
+          <ol className="action-list">
+            <li>Llame inmediatamente al <strong>132</strong> (Bomberos) o al <strong>130</strong> (CONAF).</li>
+            <li>Aléjese en dirección contraria al viento.</li>
+            <li>No intente apagar el fuego usted mismo.</li>
+            <li>Avise a sus vecinos.</li>
+            <li>Si está en su casa, cierre puertas y ventanas.</li>
+          </ol>
         </section>
 
         {/* Not every point is a fire: known heat sources (research: /research/eda-inicial/) */}
@@ -105,18 +106,19 @@ function InfoPanel({ collapsed: controlledCollapsed, onToggle, knownExplainReque
           </p>
           <p className="info-note">Si ve humo o fuego, llame al 132 aunque el punto esté en gris.</p>
           <a href={KNOWN_SOURCES_RESEARCH_URL} className="info-link" target="_blank" rel="noopener noreferrer">
-            Cómo lo sabemos: 24 años de datos satelitales analizados →
+            Cómo lo sabemos: 24 años de datos satelitales analizados
+            <Icon name="arrow" size={14} />
           </a>
         </section>
 
         {/* Prevention */}
         <section className="info-section">
-          <h4>Prevencion</h4>
+          <h4>Prevención</h4>
           <ul>
-            <li>No haga fogatas en zonas forestales</li>
-            <li>No tire colillas de cigarrillo en el campo</li>
-            <li>No queme basura ni rastrojos sin autorizacion de CONAF</li>
-            <li>En epoca de calor, evite usar herramientas que generen chispas</li>
+            <li>No haga fogatas en zonas forestales.</li>
+            <li>No tire colillas de cigarrillo en el campo.</li>
+            <li>No queme basura ni rastrojos sin autorización de CONAF.</li>
+            <li>En época de calor, evite usar herramientas que generen chispas.</li>
           </ul>
         </section>
 
@@ -124,9 +126,9 @@ function InfoPanel({ collapsed: controlledCollapsed, onToggle, knownExplainReque
         <section className="info-section">
           <h4>Sobre este monitor</h4>
           <p>
-            Los focos de incendio se detectan por satelites de la NASA (FIRMS)
-            y se actualizan automaticamente cada minuto. Los datos meteorologicos
-            provienen de estaciones de monitoreo en todo Chile.
+            Los focos de calor los detectan satélites de la NASA (FIRMS) y el monitor los consulta
+            automáticamente cada minuto. Los datos meteorológicos vienen de Open-Meteo: el
+            reanálisis ERA5 y datos horarios recientes.
           </p>
           <p className="info-note">
             Este monitor es informativo. Ante una emergencia real,
@@ -137,29 +139,17 @@ function InfoPanel({ collapsed: controlledCollapsed, onToggle, knownExplainReque
         {/* Resources */}
         <section className="info-section">
           <h4>Recursos</h4>
-          <a
-            href="https://www.conaf.cl/"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="info-link"
-          >
-            CONAF - Corporacion Nacional Forestal
+          <a href="https://www.conaf.cl/" target="_blank" rel="noopener noreferrer" className="info-link">
+            CONAF · Corporación Nacional Forestal
+            <Icon name="external" size={14} />
           </a>
-          <a
-            href="https://www.onemi.gov.cl/"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="info-link"
-          >
-            SENAPRED - Servicio Nacional de Prevencion
+          <a href="https://www.senapred.cl/" target="_blank" rel="noopener noreferrer" className="info-link">
+            SENAPRED · Servicio Nacional de Prevención y Respuesta ante Desastres
+            <Icon name="external" size={14} />
           </a>
-          <a
-            href="https://www.chileatiende.gob.cl/fichas/742-aviso-de-quema-controlada"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="info-link"
-          >
-            Aviso de Quema Controlada (ChileAtiende)
+          <a href="https://www.chileatiende.gob.cl/fichas/742-aviso-de-quema-controlada" target="_blank" rel="noopener noreferrer" className="info-link">
+            Aviso de quema controlada (ChileAtiende)
+            <Icon name="external" size={14} />
           </a>
         </section>
       </div>

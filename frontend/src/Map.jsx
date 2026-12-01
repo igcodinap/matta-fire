@@ -1,18 +1,25 @@
 import React, { useMemo, useEffect } from 'react'
-import { MapContainer, TileLayer, CircleMarker, Marker, Popup, useMap, GeoJSON, WMSTileLayer, Circle, useMapEvents, Pane } from 'react-leaflet'
+import { MapContainer, TileLayer, CircleMarker, Marker, Popup, useMap, GeoJSON, WMSTileLayer, Circle, useMapEvents, Pane, ZoomControl } from 'react-leaflet'
 import MarkerClusterGroup from 'react-leaflet-cluster'
 import L from 'leaflet'
 import 'leaflet.heat'
-import { formatAge, formatDetectionTime, groupFires, isKnownSource, knownSourceInfo } from './fireUtils'
+import { formatAge, formatDetectionTime, groupFires, isKnownSource, knownSourceInfo, severityColor } from './fireUtils'
 import KnownSourcePopupContent from './KnownSourcePopup'
 import { sanitizePlaces } from './useSavedPlaces'
+
+// Popups keep clear of the map edges and the floating controls, and fit a phone screen
+const POPUP_MAX_WIDTH = typeof window === 'undefined' ? 320 : Math.max(220, Math.min(320, window.innerWidth - 80))
+const POPUP_OPTIONS = { maxWidth: POPUP_MAX_WIDTH, minWidth: Math.min(240, POPUP_MAX_WIDTH), autoPanPadding: [24, 24], autoPanPaddingTopLeft: [24, 60] }
 
 // Chile center coordinates
 const CHILE_CENTER = [-33.45, -70.65]
 const DEFAULT_ZOOM = 5
 
-// Keep the viewport on the Chilean theatre — avoid panning into the Atlantic/Pacific void
-const CHILE_MAX_BOUNDS = [[-58, -80], [-15, -60]]
+// Keep the viewport on the Chilean theatre — avoid panning into the Atlantic/Pacific void.
+// The north edge is loose on purpose: a popup on a northern point (Arica, Chuquicamata)
+// is auto-panned into view at country zoom, and a bound near -15 pulled the map back
+// over it, cutting the popup's top off.
+const CHILE_MAX_BOUNDS = [[-58, -80], [5, -60]]
 
 // Tile layers for themes
 const CARTO_BASEMAPS_API_KEY = (import.meta.env.VITE_CARTO_BASEMAPS_API_KEY || '').trim()
@@ -31,14 +38,7 @@ const TILE_LAYERS = {
 
 // Severity-based color scale (replaces FRP-based colors)
 // Colors describe the observation-group heuristic, not physical damage.
-const getFillColor = (severity) => {
-  switch (severity) {
-    case 'major':       return '#dc2626'  // red
-    case 'significant': return '#f97316'  // orange
-    case 'moderate':    return '#eab308'  // yellow
-    default:            return '#22c55e'  // green
-  }
-}
+const getFillColor = severityColor
 
 // One marker per grid group, with smaller trail points for earlier detections.
 const getRadius = (severity) => {
@@ -50,9 +50,10 @@ const getRadius = (severity) => {
   }
 }
 
+// Used mid-sentence: "desde el suroeste"
 const getWindDirectionLabel = (degrees) => {
   if (degrees === undefined || degrees === null) return ''
-  const directions = ['Norte', 'Noreste', 'Este', 'Sureste', 'Sur', 'Suroeste', 'Oeste', 'Noroeste']
+  const directions = ['norte', 'noreste', 'este', 'sureste', 'sur', 'suroeste', 'oeste', 'noroeste']
   const index = Math.round(degrees / 45) % 8
   return directions[index]
 }
@@ -72,15 +73,6 @@ const isNewFire = (props) => {
   if (props.detection_count > 2) return false
   if (!props.timestamp) return true
   return (Date.now() / 1000 - props.timestamp) < 6 * 3600
-}
-
-const getSeverityIcon = (severity) => {
-  switch (severity) {
-    case 'major': return '🔴'
-    case 'significant': return '🟠'
-    case 'moderate': return '🟡'
-    default: return '🟢'
-  }
 }
 
 const getSeverityLabel = (severity) => {
@@ -150,6 +142,20 @@ const knownSourceIcon = L.divIcon({
   className: 'known-source-marker',
 })
 
+const savedPlaceIcon = L.divIcon({
+  html: '<div class="saved-place-dot"></div>',
+  iconSize: [16, 16],
+  iconAnchor: [8, 8],
+  className: 'saved-place-marker',
+})
+
+const userLocationIcon = L.divIcon({
+  html: '<div class="user-location-dot"></div>',
+  iconSize: [18, 18],
+  iconAnchor: [9, 9],
+  className: 'user-location-marker',
+})
+
 // Chilean Regions GeoJSON (simplified but realistic boundaries)
 const CHILE_REGIONS = {
   type: 'FeatureCollection',
@@ -205,10 +211,9 @@ function VegetationLayer({ onStatus }) {
 const fireIcon = (severity, isNew) => {
   const radius = getRadius(severity) * 1.5 // Scale up for divIcon visibility
   const color = getFillColor(severity)
-  const ring = isNew ? 'border: 2px solid #fff; box-shadow: 0 0 4px rgba(255,255,255,0.5);' : ''
 
   return L.divIcon({
-    html: `<div style="width:${radius * 2}px;height:${radius * 2}px;border-radius:50%;background:${color};opacity:0.85;${ring}"></div>`,
+    html: `<div class="fire-dot${isNew ? ' is-new' : ''}" style="width:${radius * 2}px;height:${radius * 2}px;background:${color}"></div>`,
     iconSize: [radius * 2, radius * 2],
     iconAnchor: [radius, radius],
     className: `fire-cluster-marker${isNew ? ' new-fire-marker' : ''}`,
@@ -230,7 +235,7 @@ const clusterIcon = (cluster) => {
   const size = count < 10 ? 34 : count < 50 ? 40 : 46
 
   return L.divIcon({
-    html: `<div style="width:${size}px;height:${size}px;border-radius:50%;background:${color};opacity:0.85;border:2px solid rgba(255,255,255,0.6);display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;font-size:${size < 40 ? 13 : 15}px;text-shadow:0 1px 2px rgba(0,0,0,0.6);">${count}</div>`,
+    html: `<div class="cluster-bubble" style="width:${size}px;height:${size}px;background:${color};font-size:${size < 40 ? 13 : 15}px">${count}</div>`,
     iconSize: [size, size],
     iconAnchor: [size / 2, size / 2],
     className: 'fire-severity-cluster',
@@ -238,40 +243,51 @@ const clusterIcon = (cluster) => {
 }
 
 // Reusable popup content — written for civilians
-const FirePopupContent = ({ props, lat, lng }) => {
+const FirePopupContent = ({ props }) => {
   const country = props.country || (props.region === 'unknown' ? 'Fuera de Chile' : 'Chile')
   const isChile = country === 'Chile'
   const locationLabel = isChile
     ? (props.region_name || props.region || 'Chile')
     : country
   const ageLabel = formatAge(props.timestamp)
+  const severity = props.severity || 'minor'
 
   return (
-    <div className="fire-popup">
-      <h3>
-        {getSeverityIcon(props.severity)} Grupo de detecciones
-        <span className={`severity-badge ${props.severity}`}>
-          {getSeverityLabel(props.severity)}
-        </span>
-      </h3>
-      <p className="fire-description">{getSeverityDescription(props.severity)} Clasificación heurística; no determina daños ni incidentes independientes.</p>
-      {props.detection_count > 1 && (
-        <p className="fire-duration">
-          Observaciones desde {props.first_seen} ({props.duration})
-        </p>
-      )}
-      <p><strong>Ubicación:</strong> {locationLabel}</p>
+    <div className="fire-popup" style={{ '--severity': getFillColor(severity) }}>
+      <div className="popup-head">
+        <span className="popup-dot" aria-hidden="true" />
+        <h3>Grupo de detecciones</h3>
+        <span className={`severity-badge ${severity}`}>{getSeverityLabel(severity)}</span>
+      </div>
+      <p className="fire-description">{getSeverityDescription(severity)} Clasificación heurística; no determina daños ni incidentes independientes.</p>
+
+      <dl className="popup-facts">
+        <div>
+          <dt>Ubicación</dt>
+          <dd>{locationLabel}</dd>
+        </div>
+        <div>
+          <dt>Detectado</dt>
+          <dd>
+            {formatDetectionTime(props.timestamp)}, {props.daynight === 'D' ? 'de día' : 'de noche'}
+            {ageLabel && <span className="fire-age"> · {ageLabel}</span>}
+          </dd>
+        </div>
+        {props.detection_count > 1 && (
+          <div>
+            <dt>Observaciones</dt>
+            <dd>Desde {props.first_seen} ({props.duration})</dd>
+          </div>
+        )}
+      </dl>
+
       {!isChile && (
-        <p className="fire-outside-country">
+        <p className="popup-note warning">
           Detección fuera del territorio chileno incluida por el rectángulo satelital.
         </p>
       )}
-      <p>
-        <strong>Detectado:</strong> {formatDetectionTime(props.timestamp)} ({props.daynight === 'D' ? 'de dia' : 'de noche'})
-        {ageLabel && <span className="fire-age"> · {ageLabel}</span>}
-      </p>
       {props.recent_heat_days > 0 && (
-        <p className="fire-recent-heat">
+        <p className="popup-note">
           <strong>Calor repetido:</strong> los satélites vieron calor en esta cuadrícula en {props.recent_heat_days} de los últimos 10 días.
           Puede ser una instalación industrial que aún no está en nuestra lista, o un incendio que lleva varios días.
         </p>
@@ -279,17 +295,35 @@ const FirePopupContent = ({ props, lat, lng }) => {
       {props.wind_available && (
         <div className="fire-wind-info">
           <p><strong>Viento regional de referencia:</strong> {props.wind_speed?.toFixed(0)} km/h desde el {getWindDirectionLabel(props.wind_direction)}.</p>
-          <p>{props.wind_location} · {props.wind_distance_km?.toFixed(0)} km del punto · {new Date(props.wind_observed_at).toLocaleString('es-CL')}</p>
-          <p>No representa el viento durante la detección ni una simulación de propagación.</p>
+          <p className="popup-fineprint">
+            {props.wind_location} · {props.wind_distance_km?.toFixed(0)} km del punto · {new Date(props.wind_observed_at).toLocaleString('es-CL', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })}.
+            No representa el viento durante la detección ni una simulación de propagación.
+          </p>
         </div>
       )}
-      {(props.severity === 'major' || props.severity === 'significant') && (
+      {(severity === 'major' || severity === 'significant') && (
         <div className="fire-emergency-tip">
           Si ve humo o fuego, llame al <strong>132</strong> (Bomberos) o al <strong>130</strong> (CONAF)
         </div>
       )}
     </div>
   )
+}
+
+// Moves the map when the app asks: the whole country, a saved place, the user's area
+function ViewController({ request }) {
+  const map = useMap()
+  useEffect(() => {
+    if (!request) return
+    const animate = !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    if (request.kind === 'chile') {
+      map.flyTo(CHILE_CENTER, DEFAULT_ZOOM, { animate, duration: 0.8 })
+    } else if (request.kind === 'area') {
+      const bounds = L.latLng(request.lat, request.lng).toBounds(request.radiusKm * 2000)
+      map.flyToBounds(bounds, { animate, duration: 0.8, padding: [32, 32], maxZoom: 12 })
+    }
+  }, [map, request])
+  return null
 }
 
 // Captures map clicks for saved-place picking
@@ -302,7 +336,7 @@ function MapClickHandler({ onMapClick }) {
   return null
 }
 
-function Map({ fires, theme, showHeatmap, showClusters, showVegetation, savedPlaces, onMapClick, pickingPlace, vegetationAttempt, onVegetationStatus }) {
+function Map({ fires, theme, showHeatmap, showClusters, showVegetation, savedPlaces, onMapClick, vegetationAttempt, onVegetationStatus, viewRequest, userLocation }) {
   const tileLayer = TILE_LAYERS[theme] || TILE_LAYERS.dark
 
   const allGroups = useMemo(() => groupFires(fires?.features), [fires])
@@ -347,7 +381,7 @@ function Map({ fires, theme, showHeatmap, showClusters, showVegetation, savedPla
           title={`${info.label}${props.known_source_name ? `: ${props.known_source_name}` : ''}. Probablemente no es un incendio forestal.`}
         >
           {/* The Pane context would otherwise put the popup under the fire markers */}
-          <Popup pane="popupPane"><KnownSourcePopupContent props={props} /></Popup>
+          <Popup pane="popupPane" {...POPUP_OPTIONS}><KnownSourcePopupContent props={props} /></Popup>
         </Marker>
       )
     })
@@ -372,7 +406,7 @@ function Map({ fires, theme, showHeatmap, showClusters, showVegetation, savedPla
           weight={isNew ? 2 : 0}
           className={isNew ? 'new-fire-marker' : ''}
         >
-          <Popup><FirePopupContent props={props} lat={lat} lng={lng} /></Popup>
+          <Popup {...POPUP_OPTIONS}><FirePopupContent props={props} /></Popup>
         </CircleMarker>
       )
     })
@@ -395,7 +429,7 @@ function Map({ fires, theme, showHeatmap, showClusters, showVegetation, savedPla
           opacity={getAgeOpacity(props.timestamp)}
           title={`Actividad ${getSeverityLabel(props.severity).toLowerCase()} en ${location}`}
         >
-          <Popup><FirePopupContent props={props} lat={lat} lng={lng} /></Popup>
+          <Popup {...POPUP_OPTIONS}><FirePopupContent props={props} /></Popup>
         </Marker>
       )
     })
@@ -415,13 +449,16 @@ function Map({ fires, theme, showHeatmap, showClusters, showVegetation, savedPla
       maxBounds={CHILE_MAX_BOUNDS}
       maxBoundsViscosity={0.8}
       scrollWheelZoom={true}
+      zoomControl={false}
       style={{ height: '100%', width: '100%' }}
-      className={pickingPlace ? 'map-picking-place' : ''}
     >
       <TileLayer
         attribution={tileLayer.attribution}
         url={tileLayer.url}
       />
+      {/* Bottom right, like most map apps: the top corners hold the tools and layers */}
+      <ZoomControl position="bottomright" zoomInTitle="Acercar" zoomOutTitle="Alejar" />
+      <ViewController request={viewRequest} />
 
       {onMapClick && <MapClickHandler onMapClick={onMapClick} />}
 
@@ -458,22 +495,40 @@ function Map({ fires, theme, showHeatmap, showClusters, showVegetation, savedPla
       )}
       {!showHeatmap && !showClusters && markers}
 
+      {/* The user's own position, only after they ask for it */}
+      {userLocation && (
+        <>
+          {userLocation.accuracy > 100 && userLocation.accuracy < 20000 && (
+            <Circle
+              center={[userLocation.lat, userLocation.lng]}
+              radius={userLocation.accuracy}
+              pathOptions={{ color: '#0ea5e9', weight: 1, fillColor: '#0ea5e9', fillOpacity: 0.08, interactive: false }}
+            />
+          )}
+          <Marker position={[userLocation.lat, userLocation.lng]} icon={userLocationIcon} title="Su ubicación aproximada" zIndexOffset={1000}>
+            <Popup {...POPUP_OPTIONS}>
+              <div className="place-popup">
+                <strong>Su ubicación aproximada</strong>
+                <p>No se guarda: solo se usa para mover el mapa.</p>
+              </div>
+            </Popup>
+          </Marker>
+        </>
+      )}
+
       {/* Saved places markers and circles */}
       {sanitizePlaces(savedPlaces).map(place => (
         <React.Fragment key={place.id}>
           <Marker
             position={[place.lat, place.lng]}
-            icon={L.divIcon({
-              html: `<div style="width:12px;height:12px;background:#3b82f6;border-radius:50%;border:2px solid white;"></div>`,
-              iconSize: [12, 12],
-              iconAnchor: [6, 6]
-            })}
+            icon={savedPlaceIcon}
+            title={place.name}
           >
-            <Popup>
-              <div>
+            <Popup {...POPUP_OPTIONS}>
+              <div className="place-popup">
                 <strong>{place.name}</strong>
-                <p>Radio: {place.radiusKm} km</p>
-                <p>Notificaciones: {place.notify ? 'Activadas' : 'Desactivadas'}</p>
+                <p>Radio de alerta: {place.radiusKm} km</p>
+                <p>Avisos: {place.notify ? 'activados' : 'desactivados'}</p>
               </div>
             </Popup>
           </Marker>

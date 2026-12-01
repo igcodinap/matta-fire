@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import Icon from './icons'
 
 function QuemasPanel({ collapsed: controlledCollapsed, onToggle }) {
   const [internalCollapsed, setInternalCollapsed] = useState(true)
@@ -14,70 +15,62 @@ function QuemasPanel({ collapsed: controlledCollapsed, onToggle }) {
 
   return (
     <div className={`quemas-panel ${collapsed ? 'collapsed' : ''}`}>
-      <button
-        type="button"
-        className="quemas-header panel-header-button"
-        onClick={handleToggle}
-        aria-expanded={!collapsed}
-      >
-        <h3>
-          <span className="info-icon">🌾</span>
-          <span>
-            <span className="panel-title">Quemas Agricolas</span>
-            <span className="panel-subtitle">Calendario CONAF</span>
+      <h3 className="panel-heading">
+        <button
+          type="button"
+          className="panel-header-button"
+          onClick={handleToggle}
+          aria-expanded={!collapsed}
+        >
+          <span className="panel-icon panel-icon-quemas" aria-hidden="true"><Icon name="wheat" size={17} /></span>
+          <span className="panel-heading-text">
+            <span className="panel-title">Quemas agrícolas</span>
+            <span className="panel-subtitle">Calendario y restricciones de CONAF</span>
           </span>
-        </h3>
-        <span className="panel-header-side">
-          <span className="panel-header-meta">CONAF vigente</span>
-          <span className="info-toggle-icon">{collapsed ? '▶' : '▼'}</span>
-        </span>
-      </button>
+          <span className="panel-header-side">
+            <Icon name="chevron" className="chevron" />
+          </span>
+        </button>
+      </h3>
 
       {!collapsed && (
         <div className="info-content">
           <section className="info-section">
             <h4>Estado oficial CONAF</h4>
             <p>
-              Las quemas controladas dependen del calendario vigente por region o comuna
-              y pueden cambiar por resolucion de CONAF, condiciones meteorologicas,
-              PPDA/PDA o Boton Rojo.
+              Las quemas controladas dependen del calendario vigente por región o comuna
+              y pueden cambiar por resolución de CONAF, condiciones meteorológicas,
+              PPDA/PDA o Botón Rojo.
             </p>
 
-            <div className="info-table">
-              <div className="info-table-row header">
-                <span>Fuente</span>
-                <span>Revision</span>
-                <span>Uso recomendado</span>
+            <dl className="info-table">
+              <div className="info-table-row">
+                <dt>CONAF</dt>
+                <dd>Actualización continua. Revise el estado vigente antes de cualquier aviso.</dd>
               </div>
               <div className="info-table-row">
-                <strong>CONAF</strong>
-                <span>Actualizacion continua</span>
-                <span>Ver estado vigente antes de cualquier aviso</span>
+                <dt>Calendarios</dt>
+                <dd>Pueden cambiar. No use esta aplicación como autorización.</dd>
               </div>
-              <div className="info-table-row">
-                <strong>Calendarios</strong>
-                <span>Modificables</span>
-                <span>No usar esta app como autorizacion</span>
-              </div>
-            </div>
+            </dl>
           </section>
 
           <section className="info-section">
             <h4>Importante</h4>
             <ul>
               <li>
-                El aviso de quema controlada no autoriza quemar si existe restriccion
-                vigente para la region, comuna o predio.
+                El aviso de quema controlada no autoriza quemar si existe restricción
+                vigente para la región, comuna o predio.
               </li>
               <li>
-                Revise el estado actualizado de CONAF el mismo dia de la actividad.
+                Revise el estado actualizado de CONAF el mismo día de la actividad.
               </li>
               <li>
-                Todas las quemas requieren <strong>aviso previo a CONAF</strong>
-                y deben cumplir las condiciones indicadas por la autoridad.
+                Todas las quemas requieren <strong>aviso previo a CONAF</strong> y deben
+                cumplir las condiciones indicadas por la autoridad.
               </li>
               <li>
-                Las quemas agricolas son una de las principales causas de
+                Las quemas agrícolas son una de las principales causas de
                 incendios forestales que escapan de control en Chile.
               </li>
             </ul>
@@ -91,7 +84,8 @@ function QuemasPanel({ collapsed: controlledCollapsed, onToggle }) {
               rel="noopener noreferrer"
               className="info-link"
             >
-              Restricciones vigentes por region (CONAF)
+              Restricciones vigentes por región (CONAF)
+              <Icon name="external" size={14} />
             </a>
             <a
               href="https://www.conaf.cl/incendios/prevencion-y-mitigacion/uso-del-fuego/"
@@ -100,6 +94,7 @@ function QuemasPanel({ collapsed: controlledCollapsed, onToggle }) {
               className="info-link"
             >
               Uso del fuego y calendarios oficiales (CONAF)
+              <Icon name="external" size={14} />
             </a>
             <a
               href="https://www.chileatiende.gob.cl/fichas/742-aviso-de-quema-controlada"
@@ -107,7 +102,8 @@ function QuemasPanel({ collapsed: controlledCollapsed, onToggle }) {
               rel="noopener noreferrer"
               className="info-link"
             >
-              Aviso de Quema Controlada (ChileAtiende)
+              Aviso de quema controlada (ChileAtiende)
+              <Icon name="external" size={14} />
             </a>
           </section>
         </div>

@@ -11,13 +11,15 @@ const KnownSourcePopupContent = ({ props }) => {
 
   return (
     <div className="fire-popup known-source-popup">
-      <h3>
-        <span aria-hidden="true">{info.icon}</span> {info.label}
+      <div className="popup-head">
+        <span className="popup-emoji" aria-hidden="true">{info.icon}</span>
+        <h3>{info.label}</h3>
         <span className="severity-badge known">Fuente conocida</span>
-      </h3>
+      </div>
       {props.known_source_name && <p className="known-source-name">{props.known_source_name}</p>}
       <p className="fire-description">
-        {info.explanation} Probablemente <strong>no es un incendio forestal</strong>.
+        {info.explanation} Probablemente <strong>no es un incendio forestal</strong>: por eso se muestra en gris,
+        no cuenta como incendio ni activa las alertas de sus lugares guardados.
       </p>
       {days > 0 && (
         <p>
@@ -25,14 +27,19 @@ const KnownSourcePopupContent = ({ props }) => {
           {since && until ? (since === until ? ` en ${since}` : ` entre ${since} y ${until}`) : ''}.
         </p>
       )}
-      <p>
-        Por eso se muestra en gris: no cuenta como incendio ni activa las alertas de sus lugares guardados.
-      </p>
-      <p><strong>Ubicación:</strong> {props.region_name || props.region || 'Chile'}</p>
-      <p>
-        <strong>Detectado:</strong> {formatDetectionTime(props.timestamp)}
-        {ageLabel && <span className="fire-age"> · {ageLabel}</span>}
-      </p>
+      <dl className="popup-facts">
+        <div>
+          <dt>Ubicación</dt>
+          <dd>{props.region_name || props.region || 'Chile'}</dd>
+        </div>
+        <div>
+          <dt>Detectado</dt>
+          <dd>
+            {formatDetectionTime(props.timestamp)}
+            {ageLabel && <span className="fire-age"> · {ageLabel}</span>}
+          </dd>
+        </div>
+      </dl>
       <div className="fire-emergency-tip">
         Si ve humo o fuego cerca, llame igual al <strong>132</strong> (Bomberos) o al <strong>130</strong> (CONAF): un incendio real puede empezar al lado.
       </div>

@@ -96,14 +96,15 @@ describe('known heat sources', () => {
 
     // Status line: all detections, with the known ones called out
     expect(screen.getByText(/3 detecciones \(2 en fuentes conocidas\)/)).toBeTruthy()
-    // Side panel: only the forest fire counts as relevant, even though the smelter is "major"
-    expect(screen.getByText('1 de 1 relevante')).toBeTruthy()
+    // Side panel: only the forest fire counts, even though the smelter is "major"
+    expect(within(screen.getByRole('group', { name: 'Grupos de detecciones' })).getByText('1')).toBeTruthy()
+    expect(within(screen.getByRole('group', { name: 'Con actividad alta o muy alta' })).getByText('1')).toBeTruthy()
     // Legend: grey diamond entry with the live count
     const legend = screen.getByText(/Fuente de calor conocida/).closest('.map-legend')
     expect(within(legend).getByText('· 2')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: '¿Por qué hay puntos en gris?' }))
-    expect(screen.getByRole('button', { name: /Informacion y Emergencias/ }).getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByRole('button', { name: /Información y emergencias/ }).getAttribute('aria-expanded')).toBe('true')
     expect(screen.getByRole('heading', { name: '¿Todos los puntos del mapa son incendios?' })).toBeTruthy()
     expect(screen.getByText(/1 de cada 4/)).toBeTruthy()
   })
