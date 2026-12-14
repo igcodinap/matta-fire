@@ -7,7 +7,7 @@ import SavedPlacesPanel from './SavedPlacesPanel'
 import { countActiveFilters, DEFAULT_FILTERS, exportUrl } from './fireUtils'
 
 const feed = vi.hoisted(() => ({ fires: null }))
-vi.mock('./Map', () => ({ default: () => <div data-testid="map" /> }))
+vi.mock('./Map', () => ({ default: ({ viewRequest }) => <div data-testid="map">{JSON.stringify(viewRequest)}</div> }))
 vi.mock('./useFireFeed', () => ({
   useFireFeed: () => ({ fires: feed.fires, loading: false, error: null, wsConnected: true })
 }))
@@ -87,6 +87,47 @@ describe('downloads', () => {
 })
 
 describe('map states', () => {
+  it('shows the latest filtered group per region and focuses its coordinates', async () => {
+    const now = Math.floor(Date.now() / 1000)
+    feed.fires = { features: [
+      detection({ grid_id: 'a', timestamp: now - 7200 }),
+      detection({ grid_id: 'b', timestamp: now - 900, region: 'VII', region_name: 'Maule' }),
+      detection({ grid_id: 'c', timestamp: now - 600, severity: 'minor', detection_count: 7 }),
+      detection({ grid_id: 'd', timestamp: now - 60, known_source: 'volcan', region_name: 'Ñuble' }),
+      detection({ grid_id: 'e', timestamp: now - 30, country: 'Argentina' })
+    ] }
+    await renderApp(390)
+    const panel = within(screen.getByRole('region', { name: 'Actividad satelital' }))
+    const rows = panel.getAllByRole('button', { name: /Ver en el mapa/ })
+    expect(rows).toHaveLength(2)
+    expect(rows[0].textContent).toContain('Biobío')
+    expect(rows[0].textContent).toContain('Actividad baja')
+    expect(rows[0].querySelector('.recent-ring')).toBeTruthy()
+    expect(rows[1].textContent).toContain('Maule')
+    fireEvent.click(rows[0])
+    expect(JSON.parse(screen.getByTestId('map').textContent)).toMatchObject({ kind: 'area', lat: -37.2, lng: -72.5 })
+    fireEvent.click(screen.getByRole('button', { name: 'Filtros' }))
+    fireEvent.change(screen.getByRole('combobox', { name: /Satélite/ }), { target: { value: 'MODIS' } })
+    expect(panel.queryByText('Biobío')).toBeNull()
+    expect(panel.getByText(/Sin observaciones/)).toBeTruthy()
+  })
+
+  it('keeps the time window available on phones and returns to now when closing playback', async () => {
+    const now = Math.floor(Date.now() / 1000)
+    feed.fires = { features: [detection({ timestamp: now - 7200 }), detection({ timestamp: now - 1200 })] }
+    await renderApp(390)
+    expect(screen.queryByRole('slider')).toBeNull()
+    const windowSize = screen.getByRole('combobox', { name: 'Mostrar' })
+    fireEvent.change(windowSize, { target: { value: '1h' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Evolución' }))
+    fireEvent.change(screen.getByRole('slider'), { target: { value: 0 } })
+    expect(screen.getByText('Última observación hace 2 h')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Volver a ahora' }))
+    expect(screen.queryByRole('slider')).toBeNull()
+    expect(windowSize.value).toBe('1h')
+    expect(screen.getByText('Última observación hace 20 min')).toBeTruthy()
+  })
+
   it('uses the latest visible observation without changing the fetch time', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date('2026-12-14T20:00:00Z'))

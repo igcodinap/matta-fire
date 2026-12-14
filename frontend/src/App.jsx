@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo, Suspense, lazy } from 'react'
 import AppHeader from './AppHeader'
+import ActivityPanel from './ActivityPanel'
 import TimeSlider from './TimeSlider'
 import FWIPanel from './FWIPanel'
 import InfoPanel from './InfoPanel'
@@ -118,7 +119,8 @@ function App() {
   const [timeRange, setTimeRange] = useState(() => ({ min: 0, max: Infinity }))
   const [currentHour, setCurrentHour] = useState(() => new Date().getHours())
   const [isMobile, setIsMobile] = useState(isMobileDevice)
-  const [activeSidePanel, setActiveSidePanel] = useState(() => (isMobileDevice() ? null : 'risk'))
+  const [activeSidePanel, setActiveSidePanel] = useState('activity')
+  const mapWrapper = useRef(null)
   const [regions, setRegions] = useState({})
   const [filters, setFilters] = useState(loadStoredFilters)
   // Map tools open one at a time: 'filters' | 'places' | 'sources'
@@ -311,6 +313,12 @@ function App() {
     setViewRequest({ kind: 'area', lat, lng, radiusKm, nonce: Date.now() })
   }, [])
 
+  const focusObservation = (lat, lng) => {
+    if (openTool) closeTool()
+    if (isMobile) mapWrapper.current?.scrollIntoView?.({ block: 'start' })
+    focusArea(lat, lng, 2)
+  }
+
   const focusPlace = useCallback(place => {
     focusArea(place.lat, place.lng, place.radiusKm)
     // On a phone the sheet covers the map: close it to show the place
@@ -390,9 +398,6 @@ function App() {
 
   const detectionCount = filteredFires?.features.length || 0
   const knownNote = riskIndicators.knownDetections > 0 ? ` (${riskIndicators.knownDetections} en fuentes conocidas)` : ''
-  const detectionSummary = fires?.features
-    ? `En el mapa: ${detectionCount} detecciones${knownNote} en ${filteredGroups.length} grupos de cuadrícula. Las cifras de arriba no cuentan industria, volcanes ni desierto.`
-    : null
   const downloads = filterError ? null : { csv: exportUrl('csv', filters, timeRange), geojson: exportUrl('geojson', filters, timeRange) }
   const noMatches = Boolean(fires?.features) && detectionCount === 0
 
@@ -442,18 +447,20 @@ function App() {
       )}
 
       <main className="main-content">
-        <section className="map-wrapper" aria-label="Mapa de detecciones satelitales">
+        <section className="map-wrapper" aria-label="Mapa de detecciones satelitales" ref={mapWrapper}>
           {fires && (
             <TimeSlider
               fires={fires}
               now={now}
+              isMobile={isMobile}
               onTimeRangeChange={setTimeRange}
             />
           )}
           <div className={`map-container ${pickingPlace ? 'is-picking' : ''}`}>
             <Suspense fallback={<MapNotice kind="loading">Cargando mapa…</MapNotice>}>
               <Map
-                fires={filteredFires}
+                groups={filteredGroups}
+                now={now}
                 theme={theme}
                 showHeatmap={showHeatmap}
                 showClusters={showClusters}
@@ -563,7 +570,7 @@ function App() {
           <div className="side-panel-overview">
             <div className="side-panel-title-row">
               <div className="side-panel-heading">
-                <h2 className="side-panel-kicker">Chile en vivo</h2>
+                <h2 className="side-panel-kicker">Actividad en Chile</h2>
                 <div className={`condition-chip ${sidePanelStatus.tone}`}>
                   <Icon name={sidePanelStatus.icon} size={14} />
                   <span><strong>{sidePanelStatus.label}</strong> · {sidePanelStatus.detail}</span>
@@ -580,25 +587,34 @@ function App() {
 
             <div className="kpi-grid">
               <div className="kpi" role="group" aria-label="Grupos de detecciones">
-                <span className="kpi-value">{riskIndicators.chileFiresCount}</span>
-                <span className="kpi-label">Grupos de detecciones</span>
+                <span className="kpi-value">{filteredFires ? riskIndicators.chileFiresCount : '—'}</span>
+                <span className="kpi-label">Grupos de detecciones<br /><small>Sin fuentes conocidas</small></span>
               </div>
               <div className={`kpi ${riskIndicators.majorFiresCount > 0 ? 'is-notable' : ''}`} role="group" aria-label="Con actividad alta o muy alta">
-                <span className="kpi-value">{riskIndicators.majorFiresCount}</span>
+                <span className="kpi-value">{filteredFires ? riskIndicators.majorFiresCount : '—'}</span>
                 <span className="kpi-label">Con actividad alta o muy alta</span>
               </div>
-              <div className="kpi" role="group" aria-label="Viento máximo de referencia">
-                <span className="kpi-value">
-                  {riskIndicators.windKnown ? <>{riskIndicators.maxWindSpeed.toFixed(0)}<small> km/h</small></> : '—'}
-                </span>
-                <span className="kpi-label">Viento máx. de referencia</span>
-              </div>
             </div>
-            {detectionSummary && (
-              <p className="kpi-caption" title={detectionSummary}>{detectionSummary}</p>
+            {filteredFires && (
+              <details className="kpi-caption">
+                <summary>Desglose del mapa</summary>
+                <p>{detectionCount} {detectionCount === 1 ? 'detección' : 'detecciones'}{knownNote} en {filteredGroups.length} {filteredGroups.length === 1 ? 'cuadrícula' : 'cuadrículas'} según los filtros.
+                  Una cuadrícula puede reunir varias detecciones. Los grupos no equivalen a incendios confirmados.</p>
+                <p>Viento máximo de referencia en Chile · {riskIndicators.windKnown ? `${riskIndicators.maxWindSpeed.toFixed(0)} km/h` : 'sin datos'}</p>
+              </details>
             )}
           </div>
 
+          <ActivityPanel
+            groups={filteredGroups}
+            now={now}
+            chileOnly={filters.chileOnly}
+            loading={loading}
+            available={Boolean(filteredFires)}
+            collapsed={activeSidePanel !== 'activity'}
+            onToggle={() => toggleSidePanel('activity')}
+            onLocate={focusObservation}
+          />
           <InfoPanel
             collapsed={activeSidePanel !== 'info'}
             onToggle={() => toggleSidePanel('info')}

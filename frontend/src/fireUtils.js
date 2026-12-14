@@ -69,8 +69,20 @@ export const SEVERITY_LEVELS = [
   { key: 'minor', label: 'Baja', color: '#22c55e' }
 ]
 
+export function severityLevel(severity) {
+  return SEVERITY_LEVELS.find(level => level.key === severity) || SEVERITY_LEVELS[3]
+}
+
 export function severityColor(severity) {
-  return (SEVERITY_LEVELS.find(level => level.key === severity) || SEVERITY_LEVELS[3]).color
+  return severityLevel(severity).color
+}
+
+// Recency describes the observation time, independently of activity or discovery.
+export const RECENT_HOURS = 3
+
+export function isRecentObservation(timestamp, now) {
+  const age = now - timestamp * 1000
+  return Number.isFinite(timestamp) && timestamp > 0 && age >= 0 && age <= RECENT_HOURS * 3600000
 }
 
 // Chile only, every satellite and class, and known heat sources shown in grey.
@@ -243,9 +255,9 @@ export function validateFRPRange(filters) {
 }
 
 // Human-readable age of a unix timestamp (seconds)
-export function formatAge(timestamp) {
-  if (!timestamp) return null
-  const seconds = Math.floor(Date.now() / 1000 - timestamp)
+export function formatAge(timestamp, now = Date.now()) {
+  if (!Number.isFinite(timestamp) || timestamp <= 0) return null
+  const seconds = Math.floor(now / 1000 - timestamp)
   if (seconds < 0) return null
   const minutes = Math.floor(seconds / 60)
   if (minutes < 1) return 'ahora'
@@ -256,12 +268,13 @@ export function formatAge(timestamp) {
   return `hace ${days} d`
 }
 
+const detectionTime = new Intl.DateTimeFormat('es-CL', {
+  day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+})
+
 export function formatDetectionTime(timestamp) {
-  if (!timestamp) return 'Desconocido'
   const date = new Date(timestamp * 1000)
-  return date.toLocaleString('es-CL', {
-    day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
-  })
+  return timestamp && Number.isFinite(date.getTime()) ? detectionTime.format(date) : 'Desconocido'
 }
 
 // Check if current time is in peak fire hours (Chilean time). 70% of CONAF fires

@@ -1,7 +1,7 @@
 import React, { useCallback, useRef, useState } from 'react'
 import Icon from './icons'
 import { useDismiss } from './Menu'
-import { SEVERITY_LEVELS } from './fireUtils'
+import { RECENT_HOURS, SEVERITY_LEVELS } from './fireUtils'
 
 // ESA WorldCover 2020 classes where a fire can start or that help read the layer
 const WORLDCOVER_CLASSES = [
@@ -68,11 +68,15 @@ export function MapLegend({ heatmap, open, onToggle, knownCount = 0, onExplainKn
                   <span>{level.label}</span>
                 </div>
               ))}
+              <div className="map-legend-item map-legend-recent">
+                <span className="dot recent-ring" aria-hidden="true" />
+                <span>Observación en las últimas {RECENT_HOURS} h</span>
+              </div>
               <div className="map-legend-item map-legend-known">
                 <span className="map-legend-diamond" aria-hidden="true" />
                 <span>
-                  Fuente de calor conocida{knownCount > 0 && <strong> · {knownCount}</strong>}
-                  <small>Industria, volcán o desierto: no es incendio</small>
+                  Fuente de calor conocida
+                  <small>{knownCount > 0 && <strong>{knownCount} {knownCount === 1 ? 'detección' : 'detecciones'} · </strong>}Industria, volcán u otra fuente habitual</small>
                 </span>
               </div>
               {onExplainKnown && (

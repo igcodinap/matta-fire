@@ -13,7 +13,8 @@ const formatTime = (timestamp) => {
   })
 }
 
-function TimeSlider({ fires, onTimeRangeChange, now = Date.now() }) {
+function TimeSlider({ fires, onTimeRangeChange, now = Date.now(), isMobile }) {
+  const [expanded, setExpanded] = useState(false)
   const [isPlaying, setIsPlaying] = useState(false)
   const [currentTime, setCurrentTime] = useState(100) // percentage
   const [windowSize, setWindowSize] = useState('all') // 'all', '24h', '12h', '6h', '1h'
@@ -76,10 +77,23 @@ function TimeSlider({ fires, onTimeRangeChange, now = Date.now() }) {
   const currentEndTime = timeBounds.min + (range * currentTime) / 100
   const atNow = currentTime >= 100
   const nowSeconds = Math.floor(now / 1000)
+  const showTimeline = !isMobile || expanded || !atNow || isPlaying
 
   return (
     <div className={`time-slider ${atNow ? '' : 'is-replay'}`}>
-      <div className="time-controls">
+      {isMobile && (
+        <button type="button" className="timeline-toggle" aria-expanded={showTimeline}
+          onClick={() => {
+            setExpanded(!showTimeline)
+            setCurrentTime(100)
+            setIsPlaying(false)
+          }}>
+          <Icon name="clock" />
+          {atNow ? 'Evolución' : 'Volver a ahora'}
+          <Icon name="chevron" size={14} className="chevron" />
+        </button>
+      )}
+      {showTimeline && <div className="time-controls">
         <button
           type="button"
           className={`round-btn play-btn ${isPlaying ? 'playing' : ''}`}
@@ -98,14 +112,14 @@ function TimeSlider({ fires, onTimeRangeChange, now = Date.now() }) {
         >
           <Icon name="reset" />
         </button>
-      </div>
+      </div>}
 
-      <div className="slider-container">
+      {showTimeline && <div className="slider-container">
         <div className="time-labels">
           <span>{formatTime(timeBounds.min)}</span>
           <span className="current-time" aria-live="polite">
             {/* Hide the center label at the extremes — it duplicates an end label */}
-            {currentTime > 2 && currentTime < 98 ? formatTime(currentEndTime) : ''}
+            {(isMobile && !atNow) || (currentTime > 2 && currentTime < 98) ? formatTime(currentEndTime) : ''}
           </span>
           <span className={atNow ? 'time-now' : ''}>{atNow ? `Ahora · ${formatTime(nowSeconds)}` : formatTime(timeBounds.max)}</span>
         </div>
@@ -127,7 +141,7 @@ function TimeSlider({ fires, onTimeRangeChange, now = Date.now() }) {
             ? 'Ventanas recientes respecto de la hora actual.'
             : <><Icon name="clock" size={12} /> Reproducción de detecciones; clima e indicadores no reconstruidos.</>}
         </div>
-      </div>
+      </div>}
 
       <div className="window-control">
         <label htmlFor={windowId}>Mostrar</label>

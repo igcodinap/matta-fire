@@ -3,7 +3,7 @@ import { MapContainer, TileLayer, CircleMarker, Marker, Popup, useMap, GeoJSON, 
 import MarkerClusterGroup from 'react-leaflet-cluster'
 import L from 'leaflet'
 import 'leaflet.heat'
-import { formatAge, formatDetectionTime, groupFires, isKnownSource, knownSourceInfo, severityColor } from './fireUtils'
+import { formatAge, formatDetectionTime, isKnownSource, isRecentObservation, knownSourceInfo, RECENT_HOURS, severityColor, severityLevel } from './fireUtils'
 import KnownSourcePopupContent from './KnownSourcePopup'
 import { sanitizePlaces } from './useSavedPlaces'
 
@@ -27,7 +27,8 @@ const CARTO_KEY_QUERY = CARTO_BASEMAPS_API_KEY ? `?key=${encodeURIComponent(CART
 
 const TILE_LAYERS = {
   dark: {
-    url: `https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png${CARTO_KEY_QUERY}`,
+    url: `https://{s}.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}{r}.png${CARTO_KEY_QUERY}`,
+    labels: `https://{s}.basemaps.cartocdn.com/dark_only_labels/{z}/{x}/{y}{r}.png${CARTO_KEY_QUERY}`,
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>'
   },
   light: {
@@ -66,22 +67,6 @@ const getAgeOpacity = (timestamp) => {
   if (hours < 6) return 0.8
   if (hours < 24) return 0.6
   return 0.4
-}
-
-// "New" means few detections AND actually recent — not a day-old pixel
-const isNewFire = (props) => {
-  if (props.detection_count > 2) return false
-  if (!props.timestamp) return true
-  return (Date.now() / 1000 - props.timestamp) < 6 * 3600
-}
-
-const getSeverityLabel = (severity) => {
-  switch (severity) {
-    case 'major': return 'Muy alta'
-    case 'significant': return 'Alta'
-    case 'moderate': return 'Moderada'
-    default: return 'Baja'
-  }
 }
 
 const getSeverityDescription = (severity) => {
@@ -206,25 +191,25 @@ function VegetationLayer({ onStatus }) {
   return <WMSTileLayer url={VEGETATION_WMS.url} layers={VEGETATION_WMS.layers} format="image/png" transparent opacity={0.6} attribution={VEGETATION_WMS.attribution} eventHandlers={events} />
 }
 
-// HTML-based fire icon for MarkerClusterGroup (CircleMarker can't be clustered)
-// Renders a colored circle with optional white ring for new fires
-const fireIcon = (severity, isNew) => {
+// A single accessible marker design for both grouped and ungrouped points.
+const fireIcon = (severity, recent) => {
   const radius = getRadius(severity) * 1.5 // Scale up for divIcon visibility
   const color = getFillColor(severity)
 
   return L.divIcon({
-    html: `<div class="fire-dot${isNew ? ' is-new' : ''}" style="width:${radius * 2}px;height:${radius * 2}px;background:${color}"></div>`,
+    html: `<div class="fire-dot${recent ? ' recent-ring' : ''}" style="width:${radius * 2}px;height:${radius * 2}px;background:${color}"></div>`,
     iconSize: [radius * 2, radius * 2],
     iconAnchor: [radius, radius],
-    className: `fire-cluster-marker${isNew ? ' new-fire-marker' : ''}`,
+    className: 'fire-cluster-marker',
   })
 }
 
 // Cluster icon colored by the WORST severity inside the cluster.
 // The default library styling paints small clusters green, which collides
 // with the legend's "Menor" green and misrepresents dangerous groups.
-const clusterIcon = (cluster) => {
+export const clusterIcon = (cluster) => {
   const markers = cluster.getAllChildMarkers()
+  const recent = markers.some(m => m.options.recent)
   let worst = 'minor'
   markers.forEach(m => {
     const sev = m.options?.severity || 'minor'
@@ -233,9 +218,11 @@ const clusterIcon = (cluster) => {
   const count = cluster.getChildCount()
   const color = getFillColor(worst)
   const size = count < 10 ? 34 : count < 50 ? 40 : 46
+  const recency = recent ? ` Con observaciones en las últimas ${RECENT_HOURS} h.` : ''
+  const description = `grupos. Actividad máxima ${severityLevel(worst).label.toLowerCase()}.${recency}`
 
   return L.divIcon({
-    html: `<div class="cluster-bubble" style="width:${size}px;height:${size}px;background:${color};font-size:${size < 40 ? 13 : 15}px">${count}</div>`,
+    html: `<div class="cluster-bubble${recent ? ' recent-ring' : ''}" style="width:${size}px;height:${size}px;background:${color};font-size:${size < 40 ? 13 : 15}px">${count}<span class="sr-only"> ${description}</span></div>`,
     iconSize: [size, size],
     iconAnchor: [size / 2, size / 2],
     className: 'fire-severity-cluster',
@@ -257,7 +244,7 @@ const FirePopupContent = ({ props }) => {
       <div className="popup-head">
         <span className="popup-dot" aria-hidden="true" />
         <h3>Grupo de detecciones</h3>
-        <span className={`severity-badge ${severity}`}>{getSeverityLabel(severity)}</span>
+        <span className={`severity-badge ${severity}`}>{severityLevel(severity).label}</span>
       </div>
       <p className="fire-description">{getSeverityDescription(severity)} Clasificación heurística; no determina daños ni incidentes independientes.</p>
 
@@ -336,17 +323,16 @@ function MapClickHandler({ onMapClick }) {
   return null
 }
 
-function Map({ fires, theme, showHeatmap, showClusters, showVegetation, savedPlaces, onMapClick, vegetationAttempt, onVegetationStatus, viewRequest, userLocation }) {
+function Map({ groups, now, theme, showHeatmap, showClusters, showVegetation, savedPlaces, onMapClick, vegetationAttempt, onVegetationStatus, viewRequest, userLocation }) {
   const tileLayer = TILE_LAYERS[theme] || TILE_LAYERS.dark
 
-  const allGroups = useMemo(() => groupFires(fires?.features), [fires])
   // Known heat sources are drawn apart from fires: grey, never clustered or heat-mapped
-  const fireGroups = useMemo(() => allGroups.filter(({ main }) => !isKnownSource(main.properties)), [allGroups])
-  const knownGroups = useMemo(() => allGroups.filter(({ main }) => isKnownSource(main.properties)), [allGroups])
+  const fireGroups = useMemo(() => groups.filter(({ main }) => !isKnownSource(main.properties)), [groups])
+  const knownGroups = useMemo(() => groups.filter(({ main }) => isKnownSource(main.properties)), [groups])
 
   // Trail dots — past detection positions, rendered behind main markers
   const trailMarkers = useMemo(() => {
-    return allGroups.flatMap(({ trail }) =>
+    return groups.flatMap(({ trail }) =>
       trail.map((feature, i) => {
         const [lng, lat] = feature.geometry.coordinates
         return (
@@ -363,7 +349,7 @@ function Map({ fires, theme, showHeatmap, showClusters, showVegetation, savedPla
         )
       })
     )
-  }, [allGroups])
+  }, [groups])
 
   // Known heat sources: one grey diamond per cell, in a pane below the fire markers
   const knownMarkers = useMemo(() => {
@@ -387,53 +373,30 @@ function Map({ fires, theme, showHeatmap, showClusters, showVegetation, savedPla
     })
   }, [knownGroups])
 
-  // Main fire markers — one per unique fire (CircleMarker for non-clustered mode)
+  // Leaflet reads the custom marker options on creation. Remount a changed
+  // marker so its cluster also refreshes when the recency window expires.
   const markers = useMemo(() => {
     return fireGroups.map(({ main }) => {
       const [lng, lat] = main.geometry.coordinates
       const props = main.properties
-      const isNew = isNewFire(props)
-      const opacity = getAgeOpacity(props.timestamp)
-
-      return (
-        <CircleMarker
-          key={`fire-${props.grid_id || `${lat}-${lng}-${props.timestamp}`}`}
-          center={[lat, lng]}
-          radius={getRadius(props.severity)}
-          fillColor={getFillColor(props.severity)}
-          fillOpacity={opacity}
-          color={isNew ? '#ffffff' : 'transparent'}
-          weight={isNew ? 2 : 0}
-          className={isNew ? 'new-fire-marker' : ''}
-        >
-          <Popup {...POPUP_OPTIONS}><FirePopupContent props={props} /></Popup>
-        </CircleMarker>
-      )
-    })
-  }, [fireGroups])
-
-  // Clustered markers — use Marker + divIcon since MarkerClusterGroup can't cluster CircleMarker
-  const clusteredMarkers = useMemo(() => {
-    return fireGroups.map(({ main }) => {
-      const [lng, lat] = main.geometry.coordinates
-      const props = main.properties
-      const isNew = isNewFire(props)
+      const recent = isRecentObservation(props.timestamp, now)
       const location = props.region_name || props.country || 'Chile'
 
       return (
         <Marker
-          key={`fire-cluster-${props.grid_id || `${lat}-${lng}-${props.timestamp}`}`}
+          key={`${props.grid_id || [lat, lng]}-${props.timestamp}-${props.severity}-${recent}`}
           position={[lat, lng]}
-          icon={fireIcon(props.severity, isNew)}
+          icon={fireIcon(props.severity, recent)}
+          recent={recent}
           severity={props.severity}
           opacity={getAgeOpacity(props.timestamp)}
-          title={`Actividad ${getSeverityLabel(props.severity).toLowerCase()} en ${location}`}
+          title={`Actividad ${severityLevel(props.severity).label.toLowerCase()} en ${location} · ${formatDetectionTime(props.timestamp)}`}
         >
           <Popup {...POPUP_OPTIONS}><FirePopupContent props={props} /></Popup>
         </Marker>
       )
     })
-  }, [fireGroups])
+  }, [fireGroups, now])
 
   // Heatmap uses deduplicated fires (main marker of each group)
   const heatmapFires = useMemo(() => {
@@ -465,6 +428,13 @@ function Map({ fires, theme, showHeatmap, showClusters, showVegetation, savedPla
       {/* Vegetation layer (ESA WorldCover) */}
       {showVegetation && <VegetationLayer key={vegetationAttempt} onStatus={onVegetationStatus} />}
 
+      {/* Brighten only the dark CARTO labels above the basemap and vegetation. */}
+      {tileLayer.labels && (
+        <Pane name="city-labels" style={{ zIndex: 300, pointerEvents: 'none', filter: 'contrast(1.7) brightness(1.85)' }}>
+          <TileLayer url={tileLayer.labels} />
+        </Pane>
+      )}
+
       {/* Region boundaries — neutral, non-interactive */}
       <GeoJSON
         data={CHILE_REGIONS}
@@ -490,7 +460,7 @@ function Map({ fires, theme, showHeatmap, showClusters, showVegetation, savedPla
           spiderfyOnMaxZoom
           iconCreateFunction={clusterIcon}
         >
-          {clusteredMarkers}
+          {markers}
         </MarkerClusterGroup>
       )}
       {!showHeatmap && !showClusters && markers}
