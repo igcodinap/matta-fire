@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -21,8 +22,9 @@ func TestFilterHTTPContractAndEmptyCollections(t *testing.T) {
 	defer func() { cache = old }()
 	now := time.Now().Add(-time.Minute).Unix()
 	cache = &FireCache{}
-	cache.Set(FeatureCollection{Type: "FeatureCollection", Features: []Feature{
+	cache.Set(FeatureCollection{Type: "FeatureCollection", Metadata: &Metadata{}, Features: []Feature{
 		testFeature("new", "Chile", "RM", "high", "MODIS", "93", "D", now, 50),
+		testFeature("viirs", "Chile", "RM", "low", "VIIRS NOAA-21", "n", "N", now-3600, 10),
 		testFeature("old", "Chile", "RM", "low", "VIIRS Suomi NPP", "n", "N", now-30*3600, 10),
 	}}, nil)
 	mux := http.NewServeMux()
@@ -43,7 +45,7 @@ func TestFilterHTTPContractAndEmptyCollections(t *testing.T) {
 	for _, tc := range []struct {
 		query string
 		count int
-	}{{"days=1", 1}, {"days=2", 2}, {"source=Suomi", 1}, {"source=VIIRS_SNPP_NRT", 1}, {"confidence=high", 1}, {"source=MODIS&confidence=high", 1}, {"confidence=low", 0}} {
+	}{{"days=1", 2}, {"days=2", 3}, {"source=Suomi", 1}, {"source=VIIRS_SNPP_NRT", 1}, {"source=NOAA-21", 1}, {"source=VIIRS_NOAA21_NRT", 1}, {"confidence=high", 1}, {"source=MODIS&confidence=high", 1}, {"confidence=low", 0}} {
 		for _, path := range []string{"/api/fires?", "/api/export?"} {
 			rec := httptest.NewRecorder()
 			mux.ServeHTTP(rec, httptest.NewRequest("GET", path+tc.query, nil))
@@ -56,6 +58,9 @@ func TestFilterHTTPContractAndEmptyCollections(t *testing.T) {
 			}
 			if response.Features == nil || len(response.Features) != tc.count {
 				t.Fatalf("%s%s count=%d nil=%v", path, tc.query, len(response.Features), response.Features == nil)
+			}
+			if response.Metadata == nil || !reflect.DeepEqual(response.Metadata.LatestObservation, latestObservation(response.Features)) {
+				t.Fatalf("%s%s latest observation does not match filtered data", path, tc.query)
 			}
 		}
 	}
@@ -363,6 +368,84 @@ func TestWindProviderNullAndOutageNeverOverwriteWithCalm(t *testing.T) {
 		if !ok || point.Speed != 23 {
 			t.Fatalf("good wind overwritten: %+v", point)
 		}
+	}
+}
+
+func TestFIRMSSourceHealth(t *testing.T) {
+	oldCache, oldHistory, oldFetch, oldHub := cache, fireHistory, fetchFromSourceFunc, hub
+	defer func() { cache, fireHistory, fetchFromSourceFunc, hub = oldCache, oldHistory, oldFetch, oldHub }()
+	cache = &FireCache{}
+	fireHistory = &FireHistory{fires: make(map[string]*FireRecord)}
+	hub = newWSHub()
+	t.Setenv("NASA_FIRMS_API_KEY", "fixture")
+	const name = "VIIRS NOAA-21"
+	observed := time.Now().Add(-time.Hour).Unix()
+	ids := map[string]string{name: "VIIRS_NOAA21_NRT", "VIIRS NOAA-20": "VIIRS_NOAA20_NRT", "MODIS": "MODIS_NRT"}
+	mux := http.NewServeMux()
+	huma.Get(humago.New(mux, huma.DefaultConfig("test", "1")), "/api/health", getHealthHandler)
+	feature := testFeature("g", "Chile", "RM", "low", name, "n", "D", observed, 5)
+	for _, tt := range []struct {
+		stage, status string
+		retained      bool
+	}{
+		{"startup", "pending", false},
+		{"detections", "ok", true},
+		{"partial outage", "failed", true},
+		{"total outage", "failed", true},
+		{"empty recovery", "empty", false},
+	} {
+		t.Run(tt.stage, func(t *testing.T) {
+			cache = &FireCache{sourceCount: map[string]int{}}
+			var lastSuccess *time.Time
+			if tt.status == "failed" || tt.stage == "empty recovery" {
+				cache.Set(FeatureCollection{Type: "FeatureCollection", Features: []Feature{feature}}, map[string]int{name: 1})
+				_, at := cache.Get()
+				success := at.UTC()
+				lastSuccess = &success
+				if tt.stage == "empty recovery" {
+					cache.SetError(fmt.Errorf("previous poll failed"))
+				}
+			}
+			fetchFromSourceFunc = func(url, source string) ([]Feature, error) {
+				if ids[source] == "" || !strings.Contains(url, "/"+ids[source]+"/") {
+					t.Fatalf("unexpected FIRMS source %q", source)
+				}
+				if tt.stage == "total outage" || (source == name && tt.stage == "partial outage") {
+					return nil, fmt.Errorf("unavailable")
+				}
+				if source == name && tt.stage == "detections" {
+					return []Feature{feature}, nil
+				}
+				return []Feature{}, nil
+			}
+			if tt.stage != "startup" {
+				if err := fetchFIRMSData(); (err != nil) != (tt.stage == "total outage") {
+					t.Fatalf("unexpected fetch result: %v", err)
+				}
+			}
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequest("GET", "/api/health", nil))
+			var health HealthStatus
+			if err := json.Unmarshal(rec.Body.Bytes(), &health); err != nil {
+				t.Fatal(err)
+			}
+			result := health.SourceHealth[name]
+			if result.Status != tt.status || len(health.SourceHealth) != len(ids) {
+				t.Fatalf("unexpected source health: %+v", health.SourceHealth)
+			}
+			if (result.LatestObservation != nil) != tt.retained || (tt.retained && result.LatestObservation.Unix() != observed) {
+				t.Fatalf("unexpected latest observation: %v", result.LatestObservation)
+			}
+			if tt.status == "failed" {
+				if !reflect.DeepEqual(result.LastSuccessAt, lastSuccess) || health.Providers["firms"] != "degraded" {
+					t.Fatalf("outage masked: %+v", health)
+				}
+			} else if tt.stage != "startup" {
+				if result.LastSuccessAt == nil || health.Providers["firms"] != "ok" || health.SourceHealth["MODIS"].Status != "empty" {
+					t.Fatalf("unexpected successful poll: %+v", health)
+				}
+			}
+		})
 	}
 }
 

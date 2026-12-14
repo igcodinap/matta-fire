@@ -34,11 +34,6 @@ const (
 	firmsMaxDayRange     = 5 // the FIRMS area API serves at most 5 days per request
 )
 
-// The calibration used Suomi NPP and NOAA-20 only, so the count uses the same two.
-var recentHeatSources = []string{"VIIRS_SNPP_NRT", "VIIRS_NOAA20_NRT"}
-
-var recentHeatSatellites = map[string]bool{"VIIRS Suomi NPP": true, "VIIRS NOAA-20": true}
-
 type RecentHeat struct {
 	mu        sync.RWMutex
 	days      map[string]map[string]struct{} // grid cell -> set of UTC acq_date
@@ -63,20 +58,20 @@ func refreshRecentHeat(ctx context.Context, now time.Time) error {
 	}
 	start := now.UTC().AddDate(0, 0, -(recentHeatWindowDays - 1))
 	days := make(map[string]map[string]struct{})
-	for _, source := range recentHeatSources {
+	for _, source := range viirsSources {
 		for offset := 0; offset < recentHeatWindowDays; offset += firmsMaxDayRange {
 			date := start.AddDate(0, 0, offset).Format("2006-01-02")
 			var rows []heatRow
 			var err error
 			for _, server := range []string{"https://firms.modaps.eosdis.nasa.gov", "https://firms2.modaps.eosdis.nasa.gov"} {
 				url := fmt.Sprintf("%s/api/area/csv/%s/%s/%f,%f,%f,%f/%d/%s",
-					server, apiKey, source, ChileWest, ChileSouth, ChileEast, ChileNorth, firmsMaxDayRange, date)
+					server, apiKey, source.ID, ChileWest, ChileSouth, ChileEast, ChileNorth, firmsMaxDayRange, date)
 				if rows, err = fetchHeatRowsFunc(ctx, url); err == nil {
 					break
 				}
 			}
 			if err != nil {
-				return fmt.Errorf("%s from %s: %w", source, date, err)
+				return fmt.Errorf("%s from %s: %w", source.ID, date, err)
 			}
 			for _, row := range rows {
 				addHeatDay(days, GetGridID(row.lat, row.lon), row.date)
@@ -105,8 +100,11 @@ func (r *RecentHeat) Tag(features []Feature, now time.Time) {
 	oldest := now.UTC().AddDate(0, 0, -(recentHeatWindowDays - 1)).Format("2006-01-02")
 	live := make(map[string]map[string]struct{})
 	for _, f := range features {
-		if recentHeatSatellites[f.Properties.Satellite] {
-			addHeatDay(live, GetGridID(f.Properties.Latitude, f.Properties.Longitude), f.Properties.AcqDate)
+		for _, source := range viirsSources {
+			if f.Properties.Satellite == source.Name {
+				addHeatDay(live, GetGridID(f.Properties.Latitude, f.Properties.Longitude), f.Properties.AcqDate)
+				break
+			}
 		}
 	}
 	r.mu.RLock()

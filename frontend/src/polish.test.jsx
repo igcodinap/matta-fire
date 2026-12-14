@@ -87,6 +87,36 @@ describe('downloads', () => {
 })
 
 describe('map states', () => {
+  it('uses the latest visible observation without changing the fetch time', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-14T20:00:00Z'))
+    const now = Date.now() / 1000
+    feed.fires = {
+      features: [
+        detection({ timestamp: now - 14 * 3600, satellite: 'VIIRS NOAA-21' }),
+        detection({ timestamp: now - 3 * 3600, country: 'Argentina', grid_id: 'g2' })
+      ],
+      metadata: { fetched_at: new Date().toISOString() }
+    }
+    await renderApp(1280)
+    expect(screen.getByText('Última observación hace 14 h')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Filtros' }))
+    fireEvent.click(screen.getByRole('switch', { name: 'Solo Chile' }))
+    expect(screen.getByText('Última observación hace 3 h')).toBeTruthy()
+    const source = screen.getByRole('combobox', { name: /Satélite/ })
+    fireEvent.change(source, { target: { value: 'NOAA-21' } })
+    expect(screen.getByText('Última observación hace 14 h')).toBeTruthy()
+    fireEvent.change(source, { target: { value: 'MODIS' } })
+    expect(screen.getByText('Última observación sin datos')).toBeTruthy()
+    expect(screen.getByText(/Consulta .*\(ahora\)/)).toBeTruthy()
+  })
+
+  it('clears only the retired satellite from saved filters', async () => {
+    localStorage.setItem('matta.filters.v1', JSON.stringify({ source: 'Suomi', region: 'VIII' }))
+    await renderApp(1280)
+    expect(JSON.parse(localStorage.getItem('matta.filters.v1'))).toMatchObject({ source: 'all', region: 'VIII' })
+  })
+
   it('say when the filters hide every detection, and clear them', async () => {
     feed.fires = { type: 'FeatureCollection', features: [detection()], metadata: { fetched_at: new Date().toISOString() } }
     localStorage.setItem('matta.filters.v1', JSON.stringify({ region: 'XII' }))

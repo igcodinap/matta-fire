@@ -201,6 +201,7 @@ export function isFireNearPlace(place, fire) {
 export function normalizeSource(value = '') {
   const key = value.toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/NRT$/, '')
   if (['VIIRSNOAA20', 'NOAA20'].includes(key)) return 'VIIRS_NOAA20'
+  if (['VIIRSNOAA21', 'NOAA21'].includes(key)) return 'VIIRS_NOAA21'
   if (['VIIRSSNPP', 'VIIRSSUOMINPP', 'SNPP', 'SUOMINPP', 'SUOMI'].includes(key)) return 'VIIRS_SNPP'
   return key
 }

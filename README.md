@@ -119,7 +119,7 @@ Reinicie `npm run dev` después de cambiar esta variable. Para producción, vuel
 
 ### Filtros Disponibles
 
-- **Satelite** - VIIRS NOAA-20, VIIRS SNPP, MODIS
+- **Satélite** - VIIRS NOAA-20, VIIRS NOAA-21, MODIS
 - **Confianza** - Alta, Nominal, Baja (VIIRS textual; MODIS: baja <30, nominal 30–79, alta 80–100)
 - **Intensidad** - Extrema, Alta, Media, Baja (basada en FRP)
 - **Momento** - Dia, Noche
@@ -155,7 +155,7 @@ La lista se regenera desde el repositorio de investigación (`langs-for-ai`) con
 python3 scripts/build_known_sources.py <langs-for-ai>/datos/limpios/focos.csv
 ```
 
-**Calor repetido (regla en vivo).** La lista termina en junio de 2024 y aparecen faenas nuevas. Por eso el backend descarga cada 6 horas los últimos 10 días de VIIRS (Suomi NPP y NOAA-20) y marca las detecciones de celdas con calor en 6 o más de esos días. En 12 años de datos de esos satélites (2012-2024) eso pasó solo en el 0,6% de las celdas comunes (395 de 69.265; celdas con vegetación: probablemente incendios largos o quemas repetidas), mientras que las fuentes conocidas lo alcanzan en cerca de 4 de cada 10 de sus días con detecciones. Como los incendios reales también pueden hacerlo, la marca solo agrega una nota en el popup: no cambia colores, conteos ni alertas. El valor viaja como `recent_heat_days`.
+**Calor repetido (regla en vivo).** La lista termina en junio de 2024 y aparecen faenas nuevas. Por eso el backend descarga cada 6 horas los últimos 10 días de VIIRS (NOAA-20 y NOAA-21) y marca las detecciones de celdas con calor en 6 o más de esos días. En los datos históricos de Suomi NPP y NOAA-20 usados para calibrar la regla (2012-2024) eso pasó solo en el 0,6% de las celdas comunes (395 de 69.265; celdas con vegetación: probablemente incendios largos o quemas repetidas), mientras que las fuentes conocidas lo alcanzan en cerca de 4 de cada 10 de sus días con detecciones. Como los incendios reales también pueden hacerlo, la marca solo agrega una nota en el popup: no cambia colores, conteos ni alertas. El valor viaja como `recent_heat_days`.
 
 #### Riesgo Regional (basado en estadisticas CONAF 2002-2025)
 | Region | Nivel |
@@ -189,13 +189,19 @@ python3 scripts/build_known_sources.py <langs-for-ai>/datos/limpios/focos.csv
 
 `/api/fires` y `/api/export` comparten filtros y rechazan parámetros inválidos con HTTP 422. `days=1` selecciona las últimas 24 horas; `days=2` (predeterminado) hasta 48 horas. No se ofrece un archivo histórico persistente. `from_ts` y `to_ts` usan segundos Unix enteros; los filtros de tiempo recientes se anclan a la hora actual. `features` siempre es un arreglo, incluso vacío.
 
-Fuentes canónicas: `VIIRS_NOAA20`, `VIIRS_SNPP`, `MODIS`, `all`; se aceptan también las etiquetas de la interfaz (`NOAA-20`, `Suomi`) y los identificadores NASA terminados en `_NRT`. Confianza: `low`, `nominal`, `high`, `all`. El valor original se conserva en `confidence` y la categoría normalizada en `confidence_level`.
+Las fuentes activas son `VIIRS_NOAA20`, `VIIRS_NOAA21` y `MODIS`. El filtro acepta `all`, las etiquetas de la interfaz (`NOAA-20`, `NOAA-21`) y los identificadores NASA terminados en `_NRT`. El filtro histórico `VIIRS_SNPP` sigue identificando solo datos de Suomi NPP. Los navegadores con ese filtro guardado vuelven a mostrar todos los satélites y conservan los demás filtros.
+
+La última observación del mapa y el campo `metadata.latest_observation` de la API y de la exportación GeoJSON corresponden a las detecciones que pasan los filtros. Sin coincidencias, el mapa indica «sin datos» y se omite el campo. La hora de consulta se mantiene independiente.
+
+Los valores de confianza son `low`, `nominal`, `high` y `all`. El valor original se conserva en `confidence` y la categoría normalizada en `confidence_level`.
 
 El FWI usa la recurrencia diaria de 1985/1987, al mediodía estándar, con lluvia de las 24 horas precedentes. Se combinan ERA5 hasta siete días atrás y clima horario reciente de Open-Meteo. Cada cálculo requiere 90 días consecutivos completos y conserva precisión interna; no convierte datos faltantes en cero. Se inicializa una sola vez por historia con FFMC=85, DMC=6 y DC=15. La inicialización y el calentamiento de 90 días son estimados: no hay ajuste de invernada ni calibración local de probabilidad o umbrales. `valid_at`, `history_days`, `initialization`, `method` y `stale` explicitan esos límites. Los resultados completos se reutilizan durante el día; una respuesta parcial conserva ciudades anteriores y puede reintentarse después de un minuto.
 
 Referencia: [guía oficial del sistema FWI](https://publications.gc.ca/collections/collection_2009/nrcan/Fo134-8-2008E.pdf), [Open-Meteo](https://open-meteo.com/en/docs) y [servicio WorldCover de Terrascope](https://docs.terrascope.be/Developers/WebServices/OGC/MapProxy.html).
 
-La salud (`/api/health`) informa degradación por proveedor y antigüedad de observaciones. El frontend conserva el último resultado, muestra fallos y consulta por HTTP cada 30 segundos si WebSocket está desconectado o lleva 90 segundos sin datos válidos. Las solicitudes HTTP tienen límites de tiempo. WebSocket descarta clientes lentos sin bloquear la ingestión. CORS y WebSocket admiten el mismo origen y desarrollo entre hosts de loopback; producción se sirve con frontend/API bajo el mismo origen, sin una configuración adicional de credenciales.
+En `/api/health`, `sources` conserva los conteos y `source_health` informa el resultado de la última consulta de cada satélite. El estado comienza en `pending`, pasa a `ok` si hay detecciones o a `empty` si la respuesta es válida y está vacía. Si falla la consulta, el estado es `failed` aunque queden datos en caché. Los campos `last_success_at` y `latest_observation` indican, cuando existen, la última consulta correcta y la observación más reciente en caché. Una respuesta vacía por sí sola no indica una falla.
+
+El frontend conserva el último resultado, muestra fallos y consulta por HTTP cada 30 segundos si WebSocket está desconectado o lleva 90 segundos sin datos válidos. Las solicitudes HTTP tienen límites de tiempo. WebSocket descarta clientes lentos sin bloquear la ingestión. CORS y WebSocket admiten el mismo origen y desarrollo entre hosts de loopback; producción se sirve con frontend/API bajo el mismo origen, sin una configuración adicional de credenciales.
 
 Los lugares se guardan en el navegador y las entradas corruptas se descartan. Las alertas continúan con el panel cerrado mientras la aplicación permanece abierta; no hay notificaciones con la aplicación cerrada. El permiso de notificación solo se solicita al guardar o activar un lugar.
 

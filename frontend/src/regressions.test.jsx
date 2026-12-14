@@ -75,8 +75,12 @@ describe('observation semantics', () => {
     expect(filterFires([feature(old)],{},range)).toEqual([])
     expect(observationRange(bounds,50,'1h',now).max).toBe(old-1800)
   })
-  it('uses the actual Suomi UI value and MODIS numeric confidence bands', () => {
+  it('distinguishes NOAA-21 from legacy Suomi data and applies MODIS confidence bands', () => {
     expect(filterFires([feature()],{source:'Suomi'})).toHaveLength(1)
+    const noaa21 = feature(undefined, { satellite: 'VIIRS NOAA-21' })
+    for (const source of ['NOAA-21', 'VIIRS_NOAA21', 'VIIRS_NOAA21_NRT']) {
+      expect(filterFires([feature(), noaa21], { source })).toEqual([noaa21])
+    }
     for (const [value,want] of [['0','low'],['29','low'],['30','nominal'],['79','nominal'],['80','high'],['93','high'],['100','high'],['h','high'],['n','nominal'],['l','low']]) expect(normalizeConfidence(value)).toBe(want)
     expect(filterFires([feature(undefined,{satellite:'MODIS',confidence:'93'})],{source:'MODIS',confidence:'high'})).toHaveLength(1)
   })

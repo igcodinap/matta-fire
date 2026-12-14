@@ -73,7 +73,7 @@ function FilterPanel({ filters, setFilters, regions, resultCount, onClose }) {
             <select value={filters.source} onChange={(e) => handleChange('source', e.target.value)}>
               <option value="all">Todos</option>
               <option value="NOAA-20">VIIRS NOAA-20</option>
-              <option value="Suomi">VIIRS Suomi NPP</option>
+              <option value="NOAA-21">VIIRS NOAA-21</option>
               <option value="MODIS">MODIS</option>
             </select>
           </label>

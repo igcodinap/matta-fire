@@ -17,6 +17,7 @@ import {
   groupFires,
   isKnownSource,
   isPeakFireHours,
+  normalizeSource,
   validateFRPRange
 } from './fireUtils'
 import { useSavedPlaces } from './useSavedPlaces'
@@ -46,7 +47,9 @@ function loadStoredFilters() {
   try {
     const stored = localStorage.getItem('matta.filters.v1')
     if (!stored) return { ...DEFAULT_FILTERS }
-    return { ...DEFAULT_FILTERS, ...JSON.parse(stored) }
+    const filters = { ...DEFAULT_FILTERS, ...JSON.parse(stored) }
+    if (normalizeSource(filters.source) === 'VIIRS_SNPP') filters.source = DEFAULT_FILTERS.source
+    return filters
   } catch (err) {
     console.error('Failed to parse saved filters:', err)
     return { ...DEFAULT_FILTERS }
@@ -141,7 +144,6 @@ function App() {
   const { fires, loading, error, wsConnected, refresh } = useFireFeed()
   const [savedPlaces, setSavedPlaces, storageError] = useSavedPlaces(fires, handlePlaceAlert)
   const lastUpdated = useMemo(() => (fires ? getDataTimestamp(fires) : null), [fires])
-  const latestObservation = useMemo(() => Math.max(0, ...(fires?.features || []).map(f => f.properties.timestamp || 0)), [fires])
 
   // Update current hour every minute for time-based risk indicators,
   // and tick the staleness clock every 30s so "hace X min" stays honest
@@ -189,6 +191,9 @@ function App() {
   }, [fires, filters, timeRange])
 
   const filteredGroups = useMemo(() => groupFires(filteredFires?.features), [filteredFires])
+  const latestObservation = useMemo(() => filteredFires?.features.reduce(
+    (latest, feature) => Math.max(latest, feature.properties.timestamp || 0), 0
+  ), [filteredFires])
 
   // Calculate risk indicators from the VISIBLE fire set
   const riskIndicators = useMemo(() => {

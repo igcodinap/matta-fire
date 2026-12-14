@@ -17,6 +17,8 @@ func normalizeSource(value string) string {
 		return "all"
 	case "VIIRSNOAA20", "NOAA20":
 		return "VIIRS_NOAA20"
+	case "VIIRSNOAA21", "NOAA21":
+		return "VIIRS_NOAA21"
 	case "VIIRSSNPP", "VIIRSSUOMINPP", "SNPP", "SUOMINPP", "SUOMI":
 		return "VIIRS_SNPP"
 	case "MODIS":

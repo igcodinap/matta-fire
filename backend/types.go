@@ -92,7 +92,7 @@ type FiresOutput struct {
 
 type FiresInput struct {
 	// Filter parameters
-	Source     string  `query:"source" doc:"Satellite source: all, VIIRS_NOAA20, VIIRS_SNPP, MODIS" default:"all"`
+	Source     string  `query:"source" doc:"Satellite source: all, VIIRS_NOAA20, VIIRS_NOAA21, MODIS (VIIRS_SNPP for legacy data)" default:"all"`
 	Confidence string  `query:"confidence" doc:"Confidence level: all, low, nominal, high" default:"all"`
 	Intensity  string  `query:"intensity" doc:"Intensity level: all, low, medium, high, extreme" default:"all"`
 	MinFRP     float64 `query:"min_frp" doc:"Minimum Fire Radiative Power" default:"0"`
@@ -111,18 +111,25 @@ type HealthOutput struct {
 	Body HealthStatus
 }
 
+type SourceHealth struct {
+	Status            string     `json:"status" doc:"Last fetch result: pending, ok, empty or failed"`
+	LastSuccessAt     *time.Time `json:"last_success_at,omitempty"`
+	LatestObservation *time.Time `json:"latest_observation,omitempty"`
+}
+
 type HealthStatus struct {
-	Status                string            `json:"status"`
-	Providers             map[string]string `json:"providers"`
-	LatestObservation     *time.Time        `json:"latest_observation,omitempty"`
-	ObservationAgeSeconds *int64            `json:"observation_age_seconds,omitempty"`
-	FireCount             int               `json:"fire_count"`
-	LastUpdated           string            `json:"last_updated"`
-	Sources               map[string]int    `json:"sources"` // Count per satellite
-	RefreshRate           string            `json:"refresh_rate"`
-	NextRefresh           string            `json:"next_refresh"`
-	LastError             string            `json:"last_error,omitempty"`
-	LastErrorAt           string            `json:"last_error_at,omitempty"`
+	Status                string                  `json:"status"`
+	Providers             map[string]string       `json:"providers"`
+	LatestObservation     *time.Time              `json:"latest_observation,omitempty"`
+	ObservationAgeSeconds *int64                  `json:"observation_age_seconds,omitempty"`
+	FireCount             int                     `json:"fire_count"`
+	LastUpdated           string                  `json:"last_updated"`
+	Sources               map[string]int          `json:"sources"` // Count per satellite
+	SourceHealth          map[string]SourceHealth `json:"source_health"`
+	RefreshRate           string                  `json:"refresh_rate"`
+	NextRefresh           string                  `json:"next_refresh"`
+	LastError             string                  `json:"last_error,omitempty"`
+	LastErrorAt           string                  `json:"last_error_at,omitempty"`
 }
 
 type ExportInput struct {
@@ -163,12 +170,15 @@ var ChileanRegions = map[string]struct {
 	"XII":  {Name: "Magallanes", Bbox: []float64{-75.5, -56.0, -66.5, -49.0}, Polygon: [][]float64{{-71.8746, -53.6826}, {-72.4777, -53.3940}, {-71.8696, -53.2259}, {-71.7695, -53.4397}, {-72.0049, -53.5667}, {-71.8210, -53.5223}, {-71.7435, -53.2132}, {-71.1192, -52.9124}, {-71.5596, -52.5627}, {-72.8376, -52.5400}, {-72.9634, -52.7116}, {-72.6723, -52.6804}, {-73.1247, -53.1121}, {-73.4458, -53.0232}, {-73.1654, -52.9054}, {-73.5702, -52.8177}, {-73.2601, -52.8062}, {-73.3727, -52.5681}, {-73.7218, -52.7548}, {-73.5177, -52.4849}, {-73.7341, -52.0453}, {-73.3654, -52.2210}, {-72.9969, -52.0643}, {-73.1286, -52.2244}, {-72.9270, -52.2841}, {-72.8063, -51.9395}, {-72.5433, -52.2141}, {-72.9455, -52.4945}, {-72.5583, -52.4822}, {-72.6597, -51.9443}, {-72.4559, -51.7714}, {-73.2428, -51.4599}, {-72.5295, -51.7412}, {-73.2996, -51.5823}, {-73.0007, -51.7818}, {-73.1983, -51.8948}, {-72.9117, -51.8526}, {-73.2305, -52.0983}, {-73.3705, -51.6730}, {-73.2701, -52.1615}, {-73.5657, -52.0178}, {-73.5021, -51.7017}, {-73.9193, -51.6229}, {-73.8931, -51.3684}, {-73.5929, -51.6093}, {-73.6877, -51.1990}, {-74.1120, -51.1941}, {-74.0339, -50.9912}, {-74.2452, -50.9627}, {-73.6706, -50.9335}, {-73.8734, -50.8309}, {-73.4685, -50.6775}, {-73.7458, -50.5345}, {-73.5692, -50.4313}, {-74.0288, -50.8426}, {-74.2839, -50.4880}, {-73.8849, -50.5556}, {-74.1369, -50.4378}, {-73.9998, -50.3659}, {-74.7053, -50.2028}, {-74.4276, -50.0212}, {-73.9704, -50.2797}, {-74.3564, -49.9744}, {-73.8254, -49.9188}, {-74.3226, -49.8829}, {-74.0358, -49.7636}, {-74.3060, -49.6426}, {-73.7380, -49.6496}, {-74.0728, -49.5057}, {-74.0369, -49.2697}, {-73.7897, -49.3449}, {-74.0268, -49.2138}, {-74.1515, -49.5357}, {-74.3909, -49.3886}, {-74.3239, -48.7047}, {-73.0678, -49.2685}, {-73.5215, -50.1536}, {-73.2003, -50.8114}, {-72.2856, -50.6599}, {-72.4414, -51.5853}, {-72.0102, -51.9774}, {-69.9955, -52.0007}, {-68.4186, -52.3325}, {-69.2293, -52.1994}, {-69.6706, -52.5384}, {-70.8603, -52.7285}, {-70.9734, -53.7818}, {-71.8746, -53.6826}}},
 }
 
-// Satellite sources configuration
-var SatelliteSources = []struct {
+type SatelliteSource struct {
 	ID   string
 	Name string
-}{
-	{ID: "VIIRS_NOAA20_NRT", Name: "VIIRS NOAA-20"},
-	{ID: "VIIRS_SNPP_NRT", Name: "VIIRS Suomi NPP"},
-	{ID: "MODIS_NRT", Name: "MODIS"},
 }
+
+// The live feed and the recent heat lookback use the same VIIRS sources.
+var viirsSources = []SatelliteSource{
+	{ID: "VIIRS_NOAA20_NRT", Name: "VIIRS NOAA-20"},
+	{ID: "VIIRS_NOAA21_NRT", Name: "VIIRS NOAA-21"},
+}
+
+var SatelliteSources = append(viirsSources, SatelliteSource{ID: "MODIS_NRT", Name: "MODIS"})

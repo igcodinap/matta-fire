@@ -152,7 +152,7 @@ func TestRecentHeatMarksOnlyRepeatedCells(t *testing.T) {
 	}
 	r := &RecentHeat{days: stored}
 	features := []Feature{
-		heatFeature(-26.93, -70.29, "VIIRS NOAA-20", day(0)), // today's pass is the 6th day
+		heatFeature(-26.93, -70.29, "VIIRS NOAA-21", day(0)), // today's pass is the 6th day
 		heatFeature(-37.20, -72.50, "MODIS", day(0)),         // already 6 stored days
 		heatFeature(-40.98, -73.51, "VIIRS NOAA-20", day(0)), // one day only
 	}
@@ -211,7 +211,7 @@ func TestRefreshRecentHeatAsksForTenDaysInFiveDayChunks(t *testing.T) {
 	if err := refreshRecentHeat(context.Background(), now); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"VIIRS_SNPP_NRT", "/5/2026-12-01", "VIIRS_SNPP_NRT", "/5/2026-12-06", "VIIRS_NOAA20_NRT", "/5/2026-12-01", "VIIRS_NOAA20_NRT", "/5/2026-12-06"}
+	want := []string{"VIIRS_NOAA20_NRT", "/5/2026-12-01", "VIIRS_NOAA20_NRT", "/5/2026-12-06", "VIIRS_NOAA21_NRT", "/5/2026-12-01", "VIIRS_NOAA21_NRT", "/5/2026-12-06"}
 	if len(urls) != 4 {
 		t.Fatalf("expected 4 requests, got %v", urls)
 	}

@@ -36,13 +36,14 @@ var chileTZ = func() *time.Location {
 // =============================================================================
 
 type FireCache struct {
-	mu          sync.RWMutex
-	data        FeatureCollection
-	lastUpdated time.Time
-	nextRefresh time.Time
-	sourceCount map[string]int
-	lastError   string
-	lastErrorAt time.Time
+	mu           sync.RWMutex
+	data         FeatureCollection
+	lastUpdated  time.Time
+	nextRefresh  time.Time
+	sourceCount  map[string]int
+	sourceHealth map[string]SourceHealth
+	lastError    string
+	lastErrorAt  time.Time
 }
 
 var cache = &FireCache{
@@ -59,14 +60,32 @@ func (c *FireCache) Get() (FeatureCollection, time.Time) {
 	return c.data, c.lastUpdated
 }
 
-func (c *FireCache) GetSourceCount() map[string]int {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	result := make(map[string]int)
-	for k, v := range c.sourceCount {
-		result[k] = v
+// Publish a new snapshot under the cache lock. A missing count means the
+// request failed, even when we still have observations from an earlier poll.
+func (c *FireCache) recordSources(counts map[string]int) {
+	results := make(map[string]SourceHealth, len(SatelliteSources))
+	for _, source := range SatelliteSources {
+		result := SourceHealth{Status: "failed", LastSuccessAt: c.sourceHealth[source.Name].LastSuccessAt}
+		if count, ok := counts[source.Name]; ok {
+			at := c.lastUpdated.UTC()
+			result.LastSuccessAt = &at
+			result.Status = "ok"
+			if count == 0 {
+				result.Status = "empty"
+			}
+		}
+		results[source.Name] = result
 	}
-	return result
+	for _, feature := range c.data.Features {
+		p := feature.Properties
+		result, ok := results[p.Satellite]
+		if ok && (result.LatestObservation == nil || p.Timestamp > result.LatestObservation.Unix()) {
+			at := time.Unix(p.Timestamp, 0).UTC()
+			result.LatestObservation = &at
+			results[p.Satellite] = result
+		}
+	}
+	c.sourceHealth = results
 }
 
 func (c *FireCache) Set(data FeatureCollection, counts map[string]int) {
@@ -76,14 +95,13 @@ func (c *FireCache) Set(data FeatureCollection, counts map[string]int) {
 	c.lastUpdated = time.Now()
 	c.nextRefresh = time.Now().Add(1 * time.Minute)
 	c.sourceCount = counts
+	c.recordSources(counts)
 	c.lastError = ""
 	c.lastErrorAt = time.Time{}
-}
-
-func (c *FireCache) GetNextRefresh() time.Time {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return c.nextRefresh
+	if data.Metadata != nil && data.Metadata.Partial {
+		c.lastError = fmt.Sprintf("%d FIRMS sources unavailable; retaining recent observations", len(SatelliteSources)-len(counts))
+		c.lastErrorAt = c.lastUpdated
+	}
 }
 
 func (c *FireCache) SetError(err error) {
@@ -94,15 +112,10 @@ func (c *FireCache) SetError(err error) {
 		c.lastErrorAt = time.Time{}
 		return
 	}
+	c.recordSources(nil)
 	c.lastError = err.Error()
 	c.lastErrorAt = time.Now()
 	c.nextRefresh = time.Now().Add(1 * time.Minute)
-}
-
-func (c *FireCache) GetError() (string, time.Time) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return c.lastError, c.lastErrorAt
 }
 
 // =============================================================================
@@ -222,9 +235,6 @@ func fetchFIRMSData() error {
 	}
 
 	cache.Set(collection, sourceCounts)
-	if failedSources > 0 {
-		cache.SetError(fmt.Errorf("%d FIRMS sources unavailable; retaining recent observations", failedSources))
-	}
 
 	// Broadcast update to WebSocket clients
 	hub.BroadcastUpdate(collection)
@@ -642,7 +652,7 @@ func filterFeatures(features []Feature, input *FiresInput) []Feature {
 	return result
 }
 
-func metadataWithTotalCount(metadata *Metadata, total int) *Metadata {
+func filteredMetadata(metadata *Metadata, features []Feature) *Metadata {
 	if metadata == nil {
 		return nil
 	}
@@ -654,7 +664,8 @@ func metadataWithTotalCount(metadata *Metadata, total int) *Metadata {
 	if metadata.Sources != nil {
 		copy.Sources = append([]string(nil), metadata.Sources...)
 	}
-	copy.TotalCount = total
+	copy.TotalCount = len(features)
+	copy.LatestObservation = latestObservation(features)
 	return &copy
 }
 
@@ -731,17 +742,25 @@ func getFiresHandler(ctx context.Context, input *FiresInput) (*FiresOutput, erro
 	result := FeatureCollection{
 		Type:     "FeatureCollection",
 		Features: filtered,
-		Metadata: metadataWithTotalCount(data.Metadata, len(filtered)),
+		Metadata: filteredMetadata(data.Metadata, filtered),
 	}
 
 	return &FiresOutput{Body: result}, nil
 }
 
 func getHealthHandler(ctx context.Context, input *struct{}) (*HealthOutput, error) {
-	data, lastUpdated := cache.Get()
-	sourceCounts := cache.GetSourceCount()
-	nextRefresh := cache.GetNextRefresh()
-	lastError, lastErrorAt := cache.GetError()
+	cache.mu.RLock()
+	data, lastUpdated := cache.data, cache.lastUpdated
+	sourceCounts, sourceHealth := cache.sourceCount, cache.sourceHealth
+	nextRefresh := cache.nextRefresh
+	lastError, lastErrorAt := cache.lastError, cache.lastErrorAt
+	cache.mu.RUnlock()
+	if sourceHealth == nil {
+		sourceHealth = make(map[string]SourceHealth)
+		for _, source := range SatelliteSources {
+			sourceHealth[source.Name] = SourceHealth{Status: "pending"}
+		}
+	}
 
 	lastUpdatedStr := "never"
 	if !lastUpdated.IsZero() {
@@ -803,6 +822,7 @@ func getHealthHandler(ctx context.Context, input *struct{}) (*HealthOutput, erro
 			FireCount:             len(data.Features),
 			LastUpdated:           lastUpdatedStr,
 			Sources:               sourceCounts,
+			SourceHealth:          sourceHealth,
 			RefreshRate:           "1 minute",
 			NextRefresh:           nextRefresh.Format(time.RFC3339),
 			LastError:             lastError,
@@ -908,7 +928,7 @@ func exportHandler(w http.ResponseWriter, r *http.Request) {
 		result := FeatureCollection{
 			Type:     "FeatureCollection",
 			Features: filtered,
-			Metadata: metadataWithTotalCount(data.Metadata, len(filtered)),
+			Metadata: filteredMetadata(data.Metadata, filtered),
 		}
 		json.NewEncoder(w).Encode(result)
 	}
@@ -1111,7 +1131,9 @@ func main() {
 	log.Printf("Wildfire Monitor API starting on http://localhost:%s", port)
 	log.Printf("WebSocket endpoint: ws://localhost:%s/ws", port)
 	log.Printf("Refresh interval: 1 minute")
-	log.Printf("Satellite sources: VIIRS NOAA-20, VIIRS Suomi NPP, MODIS")
+	for _, source := range SatelliteSources {
+		log.Printf("Satellite source: %s", source.Name)
+	}
 	log.Printf("Fire Weather Index (FWI): /api/fwi")
 	log.Printf("API Docs: http://localhost:%s/docs", port)
 
